@@ -75,6 +75,7 @@ import {
 } from "./engine";
 import { resolveAdaptiveEffort } from "./adaptive-effort";
 import type { ReviewEstimate } from "./estimate";
+import { linguistExcluded } from "./linguist";
 import { spawnGit } from "./evidence";
 import { checkExecConsent, EXEC_ALLOWED_BASH_PATTERNS } from "./exec/sandbox";
 import { personalSourceFor } from "./memory/personal";
@@ -461,6 +462,8 @@ export function readInputFile(path: string): Omit<ReviewInput, "headDir"> {
     throw new UsageError(`--input ${path}: rewrittenAssertions must be true when present.`);
   if (input.lockfileCheck !== undefined && input.lockfileCheck !== true)
     throw new UsageError(`--input ${path}: lockfileCheck must be true when present.`);
+  if (input.linguistExclude !== undefined && input.linguistExclude !== true)
+    throw new UsageError(`--input ${path}: linguistExclude must be true when present.`);
   if (input.adrDirs !== undefined) {
     const dirs: unknown = input.adrDirs;
     if (!Array.isArray(dirs) || dirs.length === 0 || dirs.some((d) => normalizeAdrDir(d) !== d))
@@ -1547,7 +1550,17 @@ async function runLocalAttempt(
         `exec: on (the repro unit may run ${EXEC_ALLOWED_BASH_PATTERNS.length} kinds of test command on a copy of the head; ${args.trustHead ? "--trust-head: commit authors not checked" : "every commit is yours"})`,
       );
     }
-    const { kept, dropped } = filterFiles(input.files, [...DEFAULT_EXCLUDE, ...config.exclude], input.scope);
+    const filtered = filterFiles(input.files, [...DEFAULT_EXCLUDE, ...config.exclude], input.scope);
+    // `review.linguist_exclude`: the marks come from the base of the range, never from the head's `.gitattributes`;
+    // a local run never fetches.
+    const marked = input.linguistExclude
+      ? linguistExcluded(
+          filtered.kept.map((f) => f.filename),
+          { repoDir, baseSha: input.change.base.sha, log: io.stderr },
+        )
+      : new Set<string>();
+    const kept = filtered.kept.filter((f) => !marked.has(f.filename));
+    const dropped = [...filtered.dropped, ...filtered.kept.filter((f) => marked.has(f.filename))];
     const batches = planReview(
       kept,
       {
@@ -1650,6 +1663,7 @@ async function runLocalAttempt(
               },
             }
           : {}),
+        ...(marked.size > 0 ? { excludePaths: marked } : {}),
         ...(memory ? { memory } : {}),
         ...(siblingContext ? { distributed: siblingContext } : {}),
         ...(args.allowWebFetch ? { allowWebFetch: true } : {}),

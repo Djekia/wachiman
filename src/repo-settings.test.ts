@@ -707,6 +707,18 @@ describe("the review key (repository-settings opt-in rule, defaults on since v2.
     expect(warnings[0]).toContain(".wachiman.yml: review.lockfile_check must be true or false, got ");
   });
 
+  test("linguist_exclude is off when absent, false, empty or unreadable, and on only when true", () => {
+    expect(reviewPolicyOf(parse(""), () => {})).toEqual(DEFAULTS);
+    expect(reviewPolicyOf(parse("review:\n  linguist_exclude: false\n"), () => {})).toEqual(DEFAULTS);
+    expect(parse("review:\n  linguist_exclude:\n").review).toBeUndefined();
+    const warnings: string[] = [];
+    expect(reviewPolicyOf(parse("review:\n  linguist_exclude: yes\n"), (l) => warnings.push(l))).toEqual(DEFAULTS);
+    expect(warnings[0]).toContain(".wachiman.yml: review.linguist_exclude must be true or false, got ");
+    const on = parse("review:\n  linguist_exclude: true\n");
+    expect(on.review).toEqual({ linguistExclude: true });
+    expect(reviewPolicyOf(on, () => {})).toEqual({ ...DEFAULTS, linguistExclude: true });
+  });
+
   test("a review that is not a mapping is ignored with a notice", () => {
     for (const yaml of ["review: true\n", "review: [a]\n"]) {
       const settings = parse(yaml);

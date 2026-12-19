@@ -4,6 +4,7 @@ description: Before any model call, Wachiman prices the whole review and skips o
 lastVerified: 2026-12-12
 paths:
   - src/estimate.ts
+  - src/linguist.ts
   - src/engine.ts
   - src/local.ts
 ---
@@ -76,6 +77,19 @@ priced comment that says what lifts the skip; the operator can approve a budget 
   by more than 40% on several pull requests near the room, the default model or effort changes, or
   owners report skipped reviews they wanted (above all between the run budget and the old $6 gate).
   Evidence: [record](../research/2026-12-12-spend-limits-record.md#the-room-gate-evidence-and-alternatives).
+- **Files the base marks generated or vendored leave the estimate, behind `review.linguist_exclude`.**
+  The repository already names them in `.gitattributes` (`linguist-generated`, `linguist-vendored`), and
+  paying a model to read them buys little. The marks are read from the base commit, never the head, like
+  the path rules, so a pull request cannot take its own files out of its review; a pull request run reads
+  the base's attribute files through the API (its checkout holds only the head), a local run asks
+  `git check-attr --source=<base>`, and every failure leaves all files in. Off by default under the
+  [opt-in rule](repository-settings.md#decisions): it takes files out of reviews that read them, and
+  vendored code can carry a patch worth reading. This repository runs it first
+  ([configuration](../configuration.md#generated-and-vendored-files-reviewlinguist_exclude)). *Rejected:*
+  on without a key, as first specified (a consumer would lose review of vendored code with no way back);
+  on by default in version 2 (no measurement yet of what it saves or misses); fetching the base in CI
+  (a token would reach a git process). *Reopen when:* it has run on this repository through a release and
+  the saving is measured, to decide whether version 2 turns it on.
 - **The skip names what lifts it, and the operator approves one head.** The smallest term of the room
   decides: the ceiling, while `budget_usd`'s room covers the estimate, is lifted by a plain
   `/wachiman review`, which the ceiling does not bound; the run budget, with or without a short
