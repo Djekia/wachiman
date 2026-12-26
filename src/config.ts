@@ -306,7 +306,7 @@ export interface EngineConfig {
    */
   expContractTrace: boolean;
   /**
-   * `WACHIMAN_EXP_ONE_READER` (`1`, `true`, `finder`, `0`, `false`; unset means off): experimental. One call reads the whole change in four passes
+   * `WACHIMAN_EXP_ONE_READER` (`1`, `true`, `finder`, `code-first`, `0`, `false`; unset means off): experimental. One call reads the whole change in four passes
    * and reports its doubts with their confidence, in place of 1,000-line batches with a hunk ledger. The squad and the verifier stay
    * (docs/features/patrol.md). It also raises the defaults in `ONE_READER_DEFAULTS`; an explicit value of any of them wins.
    * Operator environment only; never read from `.wachiman.yml`. Any other value leaves it off, and so does `WACHIMAN_EXP_PROMPT=v1`.
@@ -318,11 +318,23 @@ export interface EngineConfig {
    */
   expFinder: boolean;
   /**
+   * `WACHIMAN_EXP_ONE_READER=code-first`: experimental. The finder asks its five questions about the code files only; tests and prose are
+   * supporting context with a short check of their own, and do not count towards a batch's size. It turns `expOneReader` and `expFinder` on.
+   */
+  expCodeFirst: boolean;
+  /**
    * `WACHIMAN_EXP_ENCLOSING_CODE` (`1`, `true`, `0`, `false`; unset means off): experimental. Each review call's prompt also carries, for
    * every changed production file, the rest of the function around its changes (docs/features/patrol.md). Off, every prompt is what it was.
    * Operator environment only; never read from `.wachiman.yml`. Any other value leaves it off.
    */
   expEnclosingCode: boolean;
+  /**
+   * `WACHIMAN_EXP_SECOND_LOOK` (`1`, `true`, `0`, `false`; unset means off): experimental. Runs at most one targeted second-look call
+   * after patrol when changed production code is large (>= 1,000 lines) or high-risk (>= 20 lines with a sensitive/concurrency signal),
+   * and adds a compact whole-PR manifest to multi-batch prompts (docs/features/patrol.md). Off, every prompt and call count is unchanged.
+   * Operator environment only; never read from `.wachiman.yml`. Any other value leaves it off.
+   */
+  expSecondLook: boolean;
   /**
    * `WACHIMAN_EXP_OBLIGATIONS` (`1`, `true`, `0`, `false`; unset means off): experimental. Four more data-path questions
    * (`effective-configuration`, `outcome-accounting`, `snapshot-freshness`, `error-channel-preservation`) that never escalate
@@ -752,6 +764,7 @@ export function loadConfig(
   const expContractTraceRaw = env.WACHIMAN_EXP_CONTRACT_TRACE?.trim();
   const expOneReaderRaw = env.WACHIMAN_EXP_ONE_READER?.trim();
   const expEnclosingCodeRaw = env.WACHIMAN_EXP_ENCLOSING_CODE?.trim();
+  const expSecondLookRaw = env.WACHIMAN_EXP_SECOND_LOOK?.trim();
   const expObligationsRaw = env.WACHIMAN_EXP_OBLIGATIONS?.trim();
   const adaptiveSquadRaw = get("ADAPTIVE_SQUAD");
   if (adaptiveSquadRaw !== undefined && !["0", "1", "true", "false"].includes(adaptiveSquadRaw)) {
@@ -774,7 +787,8 @@ export function loadConfig(
     throw new UsageError(`WACHIMAN_EXP_PROMPT must be v1 or v2 (unset means v2), got "${expPromptRaw}".`);
   }
   // The passes belong to the v2 prompt: with the rollback prompt there is nothing to switch, limits included.
-  const expFinder = expOneReaderRaw === "finder" && expPromptRaw !== "v1";
+  const expCodeFirst = expOneReaderRaw === "code-first" && expPromptRaw !== "v1";
+  const expFinder = expCodeFirst || (expOneReaderRaw === "finder" && expPromptRaw !== "v1");
   const expOneReader = expFinder || ((expOneReaderRaw === "1" || expOneReaderRaw === "true") && expPromptRaw !== "v1");
   const confidenceRaw = get("CONFIDENCE");
   if (confidenceRaw !== undefined && !["0", "1", "true", "false"].includes(confidenceRaw)) {
@@ -890,7 +904,9 @@ export function loadConfig(
     expContractTrace: expContractTraceRaw === "1" || expContractTraceRaw === "true",
     expOneReader,
     expFinder,
+    expCodeFirst,
     expEnclosingCode: expEnclosingCodeRaw === "1" || expEnclosingCodeRaw === "true",
+    expSecondLook: expSecondLookRaw === "1" || expSecondLookRaw === "true",
     expObligations: expObligationsRaw === "1" || expObligationsRaw === "true",
     ...(expPromptRaw ? { expPrompt: expPromptRaw as ExpPromptVersion } : {}),
     ledgerUrl,

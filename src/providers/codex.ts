@@ -416,6 +416,8 @@ export function readEvents(stdout: string, opts: { allowTruncatedTail?: boolean 
       if (truncatedTail) continue;
       throw error;
     }
+    // Only completion confirms recovery.
+    if (event.type === "turn.completed") failure = null;
     if (event.type === "turn.completed" && event.usage) {
       completedTurns++;
       usage.cache_write_input_tokens = (usage.cache_write_input_tokens ?? 0) + (event.usage.cache_write_input_tokens ?? 0);
@@ -425,7 +427,7 @@ export function readEvents(stdout: string, opts: { allowTruncatedTail?: boolean 
     }
     if (event.type === "item.completed" && event.item?.type === "command_execution") commands++;
     if (event.type === "turn.failed") failure = event.error?.message ?? "turn failed";
-    if (event.type === "error" && !failure) failure = event.message ?? "error";
+    if (event.type === "error") failure = event.message ?? "error";
   }
   return { usage, commands, failure, completedTurns };
 }
