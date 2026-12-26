@@ -304,6 +304,11 @@ Codex-only flags (`WACHIMAN_PRICE_PER_MTOK` and the Codex dry run) are in
   Antigravity and OpenCode checks. The same helper backs local verifier checks. *Rejected:* applying
   any file model and letting preflight reject it later. *Reopen when:* Codex accepts `#variant`
   slugs or a repo needs a different model family routed to Codex.
+- **Only a completed Codex turn clears the latest failure.** Codex 0.174.0 emitted
+  `error` while reconnecting to a local stub, then completed with a valid answer. Keeping the first
+  error would make the engine discard that answer and retry. *Rejected:* matching the wording of
+  reconnect notices, which can also precede a failure. *Reopen when:* Codex distinguishes retries
+  from terminal errors with separate event types.
 - **Explicit account limits take precedence over temporary throttling.** Claude subscription
   refusals and Antigravity model quota refusals count as `billing` because a short backoff cannot
   restore the account. A daily, weekly or monthly quota or a reset in hours or days outlasts
