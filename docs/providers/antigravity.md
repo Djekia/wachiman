@@ -56,18 +56,19 @@ These errors were not captured live.
 
 ## Reading turns
 
-When a request sets `maxTurns`, Wachiman counts one reading turn for a group of completed
-tool steps between completed `agent_response` or `model` steps. Three parallel reads count
-as one turn toward the cap and three tool steps in the usage report. Duplicate step indices
-count once. The adapter waits for outstanding tools it saw start. The adaptive squad passes
-its own 10 or 18 turns. Missing response boundaries can make the count too low.
+When a request sets `maxTurns`, Wachiman counts one reading turn for each group of tool steps
+between completed `agent_response` or `model` steps. Three parallel reads count as one turn
+toward the cap and three tool steps in the usage report. A failed read counts too. The cap is
+reached when the model starts one more reading turn than `maxTurns`, so a call that answers
+after its last allowed reading turn finishes as usual. The adaptive squad passes its own 10 or
+18 turns. Missing response boundaries can make the count too low.
 
 At the cap Wachiman kills the child. With a schema, an `init` conversation ID and more than
 20 seconds left, it asks for the answer through `--conversation <id>`. The closing prompt
 does not repeat the diff. The settings deny new file reads. A successful reply that misses
-the schema gets one more attempt if time permits. Each attempt stops at two reading turns,
+the schema gets one more attempt if time permits. Each attempt stops at its second reading turn,
 and all processes share the original deadline. Only a validated answer replaces `turns`.
-An interrupt during closing stops the review. The killed process has incomplete usage,
+An interrupt at any point stops the review. The killed process has incomplete usage,
 so total cost stays unknown even when the answer is recovered. There is no dollar cap.
 
 Wachiman deletes its scratch directory. It passes the real home directory and leaves

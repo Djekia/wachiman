@@ -217,7 +217,7 @@ applies.
 | `WACHIMAN_RANKER_URL` | string | `https://api.typesafe.ai/v1/systemone` | an https URL, or http to `localhost`, `127.0.0.1`, `[::1]` | Where the ranker sends findings. Any other address makes no call. The reusable workflows do not pass it, so in CI the ranker always uses the default. | local |
 | `TYPESAFE_API_KEY` | secret | unset | your TypeSafe key | The ranker's key. Without it the ranker makes no call. Never given to the reviewing agent. | both |
 | `WACHIMAN_MODE` | string | `patrol` (or `mode` in `.wachiman.yml`) | `patrol` | The review mode. `patrol-v2` and `detective` are retired and read as `patrol`, with one notice; any other value is a warning and the review runs as patrol. See [Review modes](#review-modes). | both |
-| `WACHIMAN_MAX_TURNS` | integer | `40` | Whole number, greater than 0 | Most agent turns one provider call may take. **New in v1.4.0.** Normal batches take 5–12 turns; the cap only stops a looping run. See [Turn cap and call timeout](#turn-cap-and-call-timeout). | Claude: sent as `--max-turns`. OpenCode: sent as the session agent's `steps`. Codex: kills at the `maxTurns + 1`-th observed `command_execution` (a command-count proxy for turns). Antigravity: no such flag; ignored |
+| `WACHIMAN_MAX_TURNS` | integer | `40` | Whole number, greater than 0 | Most agent turns one provider call may take. **New in v1.4.0.** Normal batches take 5–12 turns; the cap only stops a looping run. See [Turn cap and call timeout](#turn-cap-and-call-timeout). | Claude: sent as `--max-turns`. OpenCode: sent as the session agent's `steps`. Codex: kills at the `maxTurns + 1`-th observed `command_execution` (a command-count proxy for turns). Antigravity: kills when one more [reading turn](providers/antigravity.md#reading-turns) starts |
 | `WACHIMAN_CALL_TIMEOUT_S` | integer | `900` | Whole number, greater than 0 | Wall-clock seconds one provider call may run. Past it the process is killed (`SIGKILL`) and the call ends as `timeout`, with cost reported as 0 because the CLI prints nothing before it ends. **New in v1.4.0.** See [Turn cap and call timeout](#turn-cap-and-call-timeout). | both |
 | `WACHIMAN_ON_PROVIDER_UNAVAILABLE` | string | `warn` | `warn`, `fail` | When every call is rejected for a reason on the reviewer's side (no credit, bad key, persistent rate limit): `warn` posts a notice and finishes green, `fail` posts it and throws. In `wachiman local`, `warn` also degrades an auxiliary role whose preflight fails to the primary provider, and `fail` exits 2. Any other value is a usage error (exit 2). | both |
 | `WACHIMAN_VERIFY` | flag | on | `1`, `true`, `0`, `false` | The verifier call after the batches ([verification](features/verify.md)). Any other value is a usage error (exit 2). `local --no-verify` turns it off for one run. **New in v1.10.0; on by default since v2.0.0.** Unset means on, and `0` or `false` turns it off. With a provider that has no verifier model the default stays off. | both |
@@ -394,7 +394,7 @@ v1.4.0**; v1.3.0 has neither (its only hard limit was a fixed 15 minutes for Cod
 | Accepted values | A whole number greater than 0 | A whole number greater than 0 |
 | Claude Code | Passed as `--max-turns`. A call that reaches it ends as `turns` and returns no review. | The process is ended with `SIGKILL` and the call ends as `timeout`. |
 | Codex | Observed `command_execution` cap: kills the child at the `maxTurns + 1`-th unique command and reports `turns` with `costKnown: false`, keeping completed-turn usage. A proxy for turns, not a dollar cap. | Same limit and signal as Claude Code. |
-| Antigravity | Ignored. | Same limit and signal as Claude Code. |
+| Antigravity | Kills the child when one more [reading turn](providers/antigravity.md#reading-turns) than the cap starts, then asks the same conversation for the answer. A call that still has none ends as `turns`. | Same limit and signal as Claude Code. |
 | OpenCode | Passed as the session agent's `steps` (`agents.wachiman-reviewer.steps`). | Same limit and signal as Claude Code; an interrupted call reports an unknown cost. |
 
 - Normal batches take 5 to 12 turns; the turn cap only stops a looping run.
@@ -657,7 +657,8 @@ What "cap" means depends on the provider:
   the observed command cap (`WACHIMAN_MAX_TURNS`, a command-count proxy for turns; the child is
   killed at the `maxTurns + 1`-th unique `command_execution`). Budgets still decide how many calls
   start, but not how much one call spends. Antigravity and OpenCode also estimate cost from tokens
-  and enforce only the time limit; OpenCode also maps the turn cap to the session agent's `steps`.
+  and enforce the time limit and the turn cap: OpenCode as the session agent's `steps`, Antigravity
+  by counting [reading turns](providers/antigravity.md#reading-turns).
 
 Smaller edges:
 

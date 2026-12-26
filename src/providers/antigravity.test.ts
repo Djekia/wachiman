@@ -797,11 +797,11 @@ ${close}`);
 }
 const capped = {
   ...request,
-  maxTurns: 2,
+  maxTurns: 1,
   outputSchema: { type: "object", required: ["findings"], properties: { findings: { type: "array" } } },
 };
 describe("Antigravity reading turns", () => {
-  test("resumes after two reading turns including three parallel reads", async () => {
+  test("resumes when a second reading turn starts after three parallel reads", async () => {
     const result = await cappedProvider(`echo '${SUCCESS_LINE()}'`).run(capped);
     expect(result.terminalReason).toBe("success");
     expect(result.structuredOutput).toEqual({ findings: [] });
@@ -809,19 +809,30 @@ describe("Antigravity reading turns", () => {
     expect(result.costKnown).toBe(false);
     expect(result.usage?.input).toBe(10418);
   });
-  test("waits for the outstanding parallel reads at the cap", async () => {
-    const binary = stubBinary(`cat >/dev/null
+  test("a read that fails or never finishes does not turn the cap off", async () => {
+    for (const state of ["ERROR", "ACTIVE"]) {
+      const binary = stubBinary(`cat >/dev/null
 echo '${update(1, "tool", "ACTIVE")}'
-echo '${update(2, "tool", "ACTIVE")}'
-echo '${update(2)}'
-sleep 0.05
-echo '${update(1)}'
-sleep 0.3`);
-    const result = await new AntigravityProvider({ model: "gemini-4-neon", effort: "high", binary }).run({ ...capped, maxTurns: 1 });
-    expect(result.terminalReason).toBe("turns");
-    expect(result.turns).toBe(2);
+echo '${update(1, "tool", state)}'
+echo '${update(2, "agent_response")}'
+echo '${update(3, "tool", "ACTIVE")}'
+sleep 5
+echo '${SUCCESS_LINE()}'`);
+      const result = await new AntigravityProvider({ model: "gemini-4-neon", effort: "high", binary }).run(capped);
+      expect(result.terminalReason).toBe("turns");
+      expect(result.durationMs).toBeLessThan(4000);
+    }
   });
-  test("parallel reads below the cap keep the original answer and accounting", async () => {
+  test("an interrupt before the cap stops the review", async () => {
+    for (const signal of ["INT", "TERM"]) {
+      const binary = stubBinary(`cat >/dev/null
+echo '{"event":"init","conversation_id":"c1"}'
+kill -${signal} $$`);
+      const provider = new AntigravityProvider({ model: "gemini-4-neon", effort: "high", binary });
+      await expect(provider.run(capped)).rejects.toThrow(`SIG${signal}`);
+    }
+  });
+  test("a call that answers after its last allowed reading turn keeps its answer and accounting", async () => {
     const binary = stubBinary(`cat >/dev/null
 echo '${parallel}'
 sleep 0.05

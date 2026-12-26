@@ -296,7 +296,7 @@ function agyStream() {
   let id: string | undefined;
   const tools = new Set<unknown>();
   const responses = new Set<unknown>();
-  const active = new Set<unknown>();
+  const started = new Set<unknown>();
   let reading = false;
   let turns = 0;
   let partial = "";
@@ -317,15 +317,12 @@ function agyStream() {
     if (event.event !== "step_update") return;
     const step = { ...event, ...event.step, ...event.step_update };
     const index = step.step_index ?? Symbol();
-    if (step.step_type === "tool" && !tools.has(index)) {
-      if (step.state === "DONE") {
-        tools.add(index);
-        active.delete(index);
-        if (!reading) turns++;
-        reading = true;
-      } else if (step.step_index != null && (step.state === "ACTIVE" || step.state === "RUNNING")) {
-        active.add(index);
-      }
+    if (step.step_type === "tool") {
+      if (step.state === "DONE") tools.add(index);
+      if (started.has(index)) return;
+      started.add(index);
+      if (!reading) turns++;
+      reading = true;
     } else if ((step.step_type === "agent_response" || step.step_type === "model") && step.state === "DONE" && !responses.has(index)) {
       responses.add(index);
       reading = false;
@@ -344,7 +341,7 @@ function agyStream() {
 
   return {
     push,
-    capped: (limit: number) => !result && turns >= limit && active.size === 0,
+    capped: (limit: number) => !result && turns > limit,
     finish() {
       line(partial);
       return { result, toolSteps: tools.size, id };
@@ -502,6 +499,7 @@ export class AntigravityProvider implements ProviderAdapter {
       };
       const first = await invoke(locatePrompt(request.prompt, request.cwd, request.addDirs), request.maxTurns);
       const { run, result, toolSteps, id } = first;
+      if (run.signal === "SIGINT" || run.signal === "SIGTERM") throw new InterruptedError(`agy was stopped by ${run.signal}`);
       if (run.error?.code === "ETURNLIMIT") {
         const capped: ProviderResult = {
           costKnown: false,
@@ -524,7 +522,7 @@ export class AntigravityProvider implements ProviderAdapter {
         }
         let diagnostic: string | undefined;
         for (let attempt = 0; attempt < CLOSING_ATTEMPTS && deadline - Date.now() > CLOSING_MIN_MS; attempt++) {
-          const close = await invoke(closingMessage(diagnostic), CLOSING_STEPS, id);
+          const close = await invoke(closingMessage(diagnostic), CLOSING_STEPS - 1, id);
           const { signal } = close.run;
           if (signal === "SIGINT" || signal === "SIGTERM") throw new InterruptedError(`agy was stopped by ${signal}`);
           capped.durationMs = Date.now() - started;
