@@ -333,9 +333,13 @@ function agyStream() {
   }
 
   function push(chunk: string) {
-    const lines = (partial + chunk).split("\n");
-    partial = lines.pop()!;
-    for (const text of lines) line(text);
+    let start = 0;
+    for (let end = chunk.indexOf("\n"); end >= 0; end = chunk.indexOf("\n", start)) {
+      line(partial + chunk.slice(start, end));
+      partial = "";
+      start = end + 1;
+    }
+    partial += chunk.slice(start);
   }
 
   return {
@@ -513,7 +517,11 @@ export class AntigravityProvider implements ProviderAdapter {
         if (!id || !request.outputSchema || deadline - Date.now() <= CLOSING_MIN_MS) return capped;
         const settings = buildSettings([]);
         settings.permissions.deny.push("read_file(*)");
-        writeFileSync(settingsFile, JSON.stringify(settings));
+        try {
+          writeFileSync(settingsFile, JSON.stringify(settings));
+        } catch {
+          return capped;
+        }
         let diagnostic: string | undefined;
         for (let attempt = 0; attempt < CLOSING_ATTEMPTS && deadline - Date.now() > CLOSING_MIN_MS; attempt++) {
           const close = await invoke(closingMessage(diagnostic), CLOSING_STEPS, id);
@@ -522,6 +530,7 @@ export class AntigravityProvider implements ProviderAdapter {
           capped.durationMs = Date.now() - started;
           capped.turns += close.toolSteps || (close.result?.num_turns ?? (close.result ? 1 : 0));
           if (
+            Date.now() >= deadline ||
             close.run.error ||
             close.run.status !== 0 ||
             close.result?.status !== "SUCCESS" ||

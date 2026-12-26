@@ -1,7 +1,7 @@
 # Antigravity adapter (Gemini)
 
 `WACHIMAN_PROVIDER=antigravity`. Implemented in `src/providers/antigravity.ts`. It runs the
-Antigravity CLI (`agy`) once per batch, so a Gemini model reads the change. Default model:
+Antigravity CLI (`agy`) for each batch, so a Gemini model reads the change. Default model:
 `gemini-4-neon`; default verifier: `gemini-4-neon` at `medium`. Decision record:
 [providers](../features/providers.md).
 
@@ -54,6 +54,28 @@ and bare `RESOURCE_EXHAUSTED` get one retry after a backoff. Synthetic tests als
 `RESOURCE_EXHAUSTED` with a quota reset in hours or days, which counts as `billing`.
 These errors were not captured live.
 
+## Reading turns
+
+When a request sets `maxTurns`, Wachiman counts one reading turn for a group of completed
+tool steps between completed `agent_response` or `model` steps. Three parallel reads count
+as one turn toward the cap and three tool steps in the usage report. Duplicate step indices
+count once. The adapter waits for outstanding tools it saw start. The adaptive squad passes
+its own 10 or 18 turns. Missing response boundaries can make the count too low.
+
+At the cap Wachiman kills the child. With a schema, an `init` conversation ID and more than
+20 seconds left, it asks for the answer through `--conversation <id>`. The closing prompt
+does not repeat the diff. The settings deny new file reads. A successful reply that misses
+the schema gets one more attempt if time permits. Each attempt stops at two reading turns,
+and all processes share the original deadline. Only a validated answer replaces `turns`.
+An interrupt during closing stops the review. The killed process has incomplete usage,
+so total cost stays unknown even when the answer is recovered. There is no dollar cap.
+
+Wachiman deletes its scratch directory. It passes the real home directory and leaves
+`agy`'s own history alone. On Linux with 1.6.4, saved conversation databases were present
+under `~/.gemini/antigravity-cli/conversations/`. The cap and resume tests use a stub.
+A signed-in run still needs to confirm the turn boundaries, which reads survive a kill,
+whether the server stops work and what a normal and resumed review leave on disk.
+
 ## Why it is hardened differently
 
 Like Codex, `agy` has no read-only tool list; the model reads and the settings file closes the rest.
@@ -66,7 +88,7 @@ Like Codex, `agy` has no read-only tool list; the model reads and the settings f
 | Allowlisted environment | `PATH`, `HOME`, `TMPDIR`, `TERM`, `LANG`, `LC_*`, `CI`, `GITHUB_ACTIONS`, the `XDG_*` base/runtime directories, `DBUS_SESSION_BUS_ADDRESS`, `SSH_CONNECTION`/`SSH_CLIENT`/`SSH_TTY`, and the Windows basics on Windows | `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `GH_TOKEN`, `SSH_AUTH_SOCK`, proxies, `NODE_OPTIONS` |
 | No web fetch | A request for `webfetch` is refused before the call, as in Codex | Network |
 | Key in output | `leaksSecret`: any `AIza…` key shape, and the exact `GEMINI_API_KEY` and `GOOGLE_API_KEY` values (and their obfuscated forms) | Posting a key |
-| Time limit | `WACHIMAN_CALL_TIMEOUT_S` per call, then `SIGKILL`; `--print-timeout` is set to five seconds more | A call that never ends; there is no turn cap or dollar cap |
+| Time limit | `WACHIMAN_CALL_TIMEOUT_S` per call, then `SIGKILL`; `--print-timeout` is set to five seconds more | A call that never ends; there is no dollar cap |
 
 The `XDG_*` variables and `DBUS_SESSION_BUS_ADDRESS` are passed because `agy` uses them to reach its
 config and desktop keyring on Linux; `SSH_CONNECTION`/`SSH_CLIENT`/`SSH_TTY` preserve `agy`'s SSH

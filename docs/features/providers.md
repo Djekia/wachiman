@@ -149,6 +149,11 @@ Codex-only flags (`WACHIMAN_PRICE_PER_MTOK` and the Codex dry run) are in
 
 ## Decisions
 
+- **Count [Antigravity reading turns](../providers/antigravity.md#reading-turns) by groups of tools
+  and resume the same conversation at the cap.** This gives parallel reads one turn and lets
+  the model answer from prior work. *Rejected:* counting each file against the squad limit,
+  which cuts parallel readers short. *Reopen when:* a live stream lacks reliable group boundaries
+  or resuming loses context or leaves another copy of reviewed code on disk.
 - **Keep a turn-capped Claude review in one process.** Up to [two closing messages](../providers/claude-code.md#when-the-turn-cap-stops-a-call)
   can recover an answer from the files already read within the original time and dollar limits.
   *Rejected:* resuming a saved session, which would write reviewed code to the local profile even

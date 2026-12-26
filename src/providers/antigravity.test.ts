@@ -809,6 +809,18 @@ describe("Antigravity reading turns", () => {
     expect(result.costKnown).toBe(false);
     expect(result.usage?.input).toBe(10418);
   });
+  test("waits for the outstanding parallel reads at the cap", async () => {
+    const binary = stubBinary(`cat >/dev/null
+echo '${update(1, "tool", "ACTIVE")}'
+echo '${update(2, "tool", "ACTIVE")}'
+echo '${update(2)}'
+sleep 0.05
+echo '${update(1)}'
+sleep 0.3`);
+    const result = await new AntigravityProvider({ model: "gemini-4-neon", effort: "high", binary }).run({ ...capped, maxTurns: 1 });
+    expect(result.terminalReason).toBe("turns");
+    expect(result.turns).toBe(2);
+  });
   test("parallel reads below the cap keep the original answer and accounting", async () => {
     const binary = stubBinary(`cat >/dev/null
 echo '${parallel}'
@@ -834,6 +846,7 @@ fi`).run(capped);
   test("failed closings keep the cap", async () => {
     for (const close of [
       "exit 1",
+      `echo '${SUCCESS_LINE().replace('"c1"', '"different"')}'`,
       `echo '${SUCCESS_LINE().replace('"findings":[]', '"wrong":[]')}'`,
       `echo '${update(1)}'
 echo '${update(2, "model")}'
@@ -849,7 +862,7 @@ echo '${SUCCESS_LINE()}'`,
   });
   test("needs time, a schema and an id to resume", async () => {
     for (const [req, init] of [
-      [{ ...capped, timeoutMs: 5000 }, undefined],
+      [{ ...capped, timeoutMs: 20_001 }, undefined],
       [{ ...capped, outputSchema: undefined }, undefined],
       [capped, '{"event":"init"}'],
     ] as const) {
