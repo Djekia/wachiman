@@ -199,12 +199,12 @@ describe("--history", () => {
     local("ok", ["--history"], { HOME: home }, repo);
     const scoped = local("none", ["--history", "src/b.ts"], { HOME: home }, repo);
     expect(scoped.code).toBe(0);
-    expect(scoped.stdout).toMatch(/unknown +1 finding\(s\) in files this run did not review/);
+    expect(scoped.stdout).toMatch(/unknown +1 finding\(s\) outside what this run reviewed/);
     expect(scoped.stdout).not.toContain("probably fixed");
     expect(scoped.stdout).not.toContain("not repeated");
 
     const quota = local("quota", ["--history"], { HOME: home }, repo);
-    expect(quota.stdout).toMatch(/unknown +1 finding\(s\) in files this run did not review/);
+    expect(quota.stdout).toMatch(/unknown +1 finding\(s\) outside what this run reviewed/);
     expect(quota.stdout).not.toContain("probably fixed");
   }, 30_000);
 

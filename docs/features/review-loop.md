@@ -1,7 +1,7 @@
 ---
 title: Review loop
 description: `wachiman loop` runs one local review round per call and says whether the agent should keep fixing; the CLI keeps the books and never edits code.
-lastVerified: 2026-12-12
+lastVerified: 2026-12-26
 paths:
   - src/loop/
   - skills/wachiman-loop/SKILL.md
@@ -26,8 +26,11 @@ including when to ask the owner and how to record [repository memory](repository
    history id, the name the agent and the CLI share.
 3. A round with no new commit makes no model call: it re-reads the verdicts and reports again.
 4. The loop sets each finding's status from the round's own result and the code: reported again is
-   `open`; in a file the round read, not reported and its cited text gone is `probably-fixed`, text
-   still there is `not-repeated` (still counts); a file the round did not read keeps its status.
+   `open`; its file deleted, and the code not moved elsewhere, is `probably-fixed`; in a file the round read, not reported and its cited
+   line edited or gone is `probably-fixed`, still there is `not-repeated` (still counts); a file the
+   round did not read keeps its status. The line is judged as [finding tracking](finding-tracking.md)
+   judges it, from the head and path it was last reported at; where the history would say `unknown` for
+   ambiguous evidence, the loop keeps the status.
 5. `evaluate` (`stop-rule.ts`, pure) keeps the loop open while a Blocker or Fix is `new`, `open` or
    `not-repeated`, not refuted by the verifier, and not judged `wrong` with a reason.
 6. A round prints, as terminal text or JSON (`wachiman.loop-round/1`): the round number, the findings
@@ -74,10 +77,11 @@ The other flags (`--max-depth`, `--format terminal|json`, `--profile`, `--verify
   model is asked and breaks prompt parity). *Reopen when:* converged loops are later found to hide a
   defect a full pass would catch; then make a final full pass the default
   ([designed, not built](../research/2026-12-12-review-loop-record.md#designed-not-built-a-final-full-pass)).
-- **The loop decides release itself, not from history statuses.** The history is shared by the
-  whole repository, so a review on another branch could settle the loop's findings; the history only
-  supplies ids. An unfixed finding at unchanged lines is often not reported by a round that reads
-  only the fix commits, so silence there is not evidence of a fix.
+- **The loop decides release itself, not from history statuses.** The history supplies ids and
+  cited-line fingerprints. It keeps one series per branch, which a plain review of that branch also
+  writes, and it marks an unchanged line `unknown` when the diff did not show it. An unfixed finding
+  at unchanged lines is often not reported by a round that reads only the fix commits, so silence is
+  not evidence of a fix: in the loop that line stays `not-repeated`.
   *Reopen when:* (proposed) `not-repeated` findings keep loops open after the owner confirms the fix.
 - **Only Blockers and Fixes count; three rounds by default.** A loop that chases every note never
   ends; the top two levels are what the author is expected to act on in this pull request. Other
@@ -92,8 +96,9 @@ The other flags (`--max-depth`, `--format terminal|json`, `--profile`, `--verify
 - **Converged is not a full re-read.** After round 1 only fix commits are read; the outcome says
   "Converged on incremental rounds ... Interactions between a fix and code outside those commits
   were not re-read."
-- **A short, repeated or missing cited line** makes the loop fingerprint the file's blob instead, so
-  any edit to that file releases the finding (an accepted limit).
+- **A fix that only adds lines**, such as a guard above the cited one, leaves that line unchanged: the
+  finding stays `not-repeated` until the line changes or a verdict releases it.
+- **A `line: 0` finding** compares the file's blob, so any edit to the file releases it.
 - **An agent can end the loop by judging findings `wrong`.** The reason is required and every such
   finding is listed for the owner.
 - The local dashboard shows the loop's stop reason as "not recorded".

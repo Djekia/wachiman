@@ -296,7 +296,8 @@ describe("--commit and --from", () => {
     // The older commit touches src/a.ts and reports nothing: at the newer head that would settle it.
     const old = local("none", ["--history", "--commit", older], { HOME: home }, repo);
     expect(old.code).toBe(0);
-    expect(old.stdout).toMatch(/unknown +1 finding\(s\)/);
+    // A commit that is not the checked-out one is its own series: the newer finding is not compared with it.
+    expect(old.stdout).toContain("Since the last run: no earlier comparable run for this change.");
     expect(old.stdout).not.toContain("probably fixed");
     expect(old.stdout).not.toContain("not repeated");
   }, 30_000);
