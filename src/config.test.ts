@@ -74,6 +74,7 @@ describe("loadConfig", () => {
       expOneReader: false,
       expFinder: false,
       expEnclosingCode: false,
+      expCalleeBodies: false,
       expSquadWithLenses: false,
       expObligations: false,
       adaptiveSquad: true,
@@ -191,6 +192,24 @@ describe("loadConfig", () => {
     for (const off of ["", "0", "false", " 0 "]) expect(load({ WACHIMAN_EXP_CONTRACT_HINTS: off }).config.expContractHints).toBe(false);
     for (const on of ["1", "true", " 1 "]) expect(load({ WACHIMAN_EXP_CONTRACT_HINTS: on }).config.expContractHints).toBe(true);
     for (const bad of ["yes", "on", "2", "TRUE"]) expect(load({ WACHIMAN_EXP_CONTRACT_HINTS: bad }).config.expContractHints).toBe(false);
+  });
+
+  test("a .wachiman.yml cannot turn callee bodies on, and does not turn the operator's choice off", () => {
+    const yml = parseRepoSettings("model: claude-sonnet-5-5\nexp_callee_bodies: true\nexpCalleeBodies: true\n");
+    const off = applyRepoSettings(loadConfig({}), yml, { where: "base", warn: () => {} });
+    expect(off.expCalleeBodies).toBe(false);
+    const on = applyRepoSettings(loadConfig({ WACHIMAN_EXP_CALLEE_BODIES: "1" }), parseRepoSettings("model: claude-sonnet-5-5\n"), {
+      where: "base",
+      warn: () => {},
+    });
+    expect(on.expCalleeBodies).toBe(true);
+  });
+
+  test("callee bodies are off unless the operator opts in", () => {
+    expect(load({}).config.expCalleeBodies).toBe(false);
+    for (const off of ["", "0", "false", " 0 "]) expect(load({ WACHIMAN_EXP_CALLEE_BODIES: off }).config.expCalleeBodies).toBe(false);
+    for (const on of ["1", "true", " 1 "]) expect(load({ WACHIMAN_EXP_CALLEE_BODIES: on }).config.expCalleeBodies).toBe(true);
+    for (const bad of ["yes", "on", "2", "TRUE"]) expect(load({ WACHIMAN_EXP_CALLEE_BODIES: bad }).config.expCalleeBodies).toBe(false);
   });
 
   test("a .wachiman.yml cannot turn verify evidence on, and does not turn the operator's choice off", () => {
