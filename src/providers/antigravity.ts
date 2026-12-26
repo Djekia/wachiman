@@ -20,12 +20,14 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { TokenUsage } from "../cost";
+import { addUsage, type TokenUsage } from "../cost";
 import { containsSecretValue } from "../secrets";
 import { classifyProviderError } from "./errors";
 import { parsePrice, type Price } from "./codex";
 import { locatePrompt as locate } from "./locate";
 import { resolveStructuredOutput } from "./opencode";
+import { InterruptedError } from "./claude-code";
+import { closingMessage, CLOSING_ATTEMPTS, CLOSING_MIN_MS, CLOSING_STEPS } from "./closing";
 import { spawnCapture } from "./spawn";
 import {
   DEFAULT_CALL_TIMEOUT_S,
@@ -288,37 +290,69 @@ export interface AgyResult {
   usage?: AgyUsage;
 }
 
-/** Folds the NDJSON stream into the terminal `result` event (absent when the stream was cut) and the tool steps seen. */
-export function readEvents(stdout: string) {
+// See docs/providers/antigravity.md#reading-turns.
+function agyStream() {
   let result: AgyResult | undefined;
-  const toolSteps = new Set<unknown>();
-  let unnumbered = 0;
-  for (const line of stdout.split("\n")) {
-    if (!line.trim().startsWith("{")) continue;
-    let event: {
-      event?: string;
-      result?: AgyResult;
-      step_type?: string;
-      state?: string;
-      step_index?: unknown;
-      step_update?: Record<string, unknown>;
-      step?: Record<string, unknown>;
-    };
+  let id: string | undefined;
+  const tools = new Set<unknown>();
+  const responses = new Set<unknown>();
+  const active = new Set<unknown>();
+  let reading = false;
+  let turns = 0;
+  let partial = "";
+
+  function line(text: string) {
+    if (!text.trimStart().startsWith("{")) return;
+    let event;
     try {
-      event = JSON.parse(line);
+      event = JSON.parse(text);
     } catch {
-      // A line cut by a kill: whatever came before it still counts.
-      continue;
+      return;
     }
     if (event.event === "result" && event.result && typeof event.result === "object") result = event.result;
-    if (event.event === "step_update") {
-      const step = { ...event, ...(event.step ?? {}), ...(event.step_update ?? {}) };
-      if (step.step_type === "tool" && step.state === "DONE") {
-        toolSteps.add(step.step_index ?? `unnumbered-${unnumbered++}`);
+    if (event.event === "init") {
+      const value = event.init?.conversation_id ?? event.conversation_id;
+      if (typeof value === "string" && /^[a-zA-Z0-9_-]+$/.test(value)) id ??= value;
+    }
+    if (event.event !== "step_update") return;
+    const step = { ...event, ...event.step, ...event.step_update };
+    const index = step.step_index ?? Symbol();
+    if (step.step_type === "tool" && !tools.has(index)) {
+      if (step.state === "DONE") {
+        tools.add(index);
+        active.delete(index);
+        if (!reading) turns++;
+        reading = true;
+      } else if (step.step_index != null && (step.state === "ACTIVE" || step.state === "RUNNING")) {
+        active.add(index);
       }
+    } else if ((step.step_type === "agent_response" || step.step_type === "model") && step.state === "DONE" && !responses.has(index)) {
+      responses.add(index);
+      reading = false;
     }
   }
-  return { result, toolSteps: toolSteps.size };
+
+  function push(chunk: string) {
+    const lines = (partial + chunk).split("\n");
+    partial = lines.pop()!;
+    for (const text of lines) line(text);
+  }
+
+  return {
+    push,
+    capped: (limit: number) => !result && turns >= limit && active.size === 0,
+    finish() {
+      line(partial);
+      return { result, toolSteps: tools.size, id };
+    },
+  };
+}
+
+export function readEvents(stdout: string) {
+  const stream = agyStream();
+  stream.push(stdout);
+  const { result, toolSteps } = stream.finish();
+  return { result, toolSteps };
 }
 
 function resolveAnswer(result: AgyResult, schema: object) {
@@ -408,6 +442,13 @@ export class AntigravityProvider implements ProviderAdapter {
     return leaksKey(texts, [process.env.GEMINI_API_KEY ?? "", process.env.GOOGLE_API_KEY ?? ""]);
   }
 
+  private warnDropped(count?: number) {
+    if (count)
+      (this.opts.warn ?? ((line: string) => process.stderr.write(`${line}\n`)))(
+        `antigravity: dropped ${count} item(s) that did not match the schema and kept the rest of the answer.`,
+      );
+  }
+
   async run(request: ProviderRequest): Promise<ProviderResult> {
     if (isSplitPromptRequest(request)) {
       throw new Error("The Antigravity adapter does not support split system/prefix requests.");
@@ -430,40 +471,92 @@ export class AntigravityProvider implements ProviderAdapter {
       }
       const timeoutMs = request.timeoutMs ?? this.opts.timeoutMs ?? DEFAULT_CALL_TIMEOUT_S * 1000;
       const started = Date.now();
-      const run = await spawnCapture(
-        this.binary,
-        buildAgyArgs({
-          model: this.opts.model,
-          effort: this.effort,
-          settingsFile,
-          addDirs: [request.cwd, ...request.addDirs],
-          schemaFile,
-          printTimeoutS: Math.ceil(timeoutMs / 1000) + PRINT_TIMEOUT_MARGIN_S,
-        }),
-        {
+      const deadline = started + timeoutMs;
+      const args = buildAgyArgs({
+        model: this.opts.model,
+        effort: this.effort,
+        settingsFile,
+        addDirs: [request.cwd, ...request.addDirs],
+        schemaFile,
+        printTimeoutS: Math.ceil(timeoutMs / 1000) + PRINT_TIMEOUT_MARGIN_S,
+      });
+      const invoke = async (prompt: string, limit?: number, conversation?: string) => {
+        const stream = agyStream();
+        const run = await spawnCapture(this.binary, conversation ? [...args, "--conversation", conversation] : args, {
           cwd: workDir,
-          input: userMessage(locatePrompt(request.prompt, request.cwd, request.addDirs)),
+          input: userMessage(prompt),
           env: buildChildEnv(process.env),
           maxBuffer: 256 * 1024 * 1024,
-          timeoutMs,
+          timeoutMs: Math.max(1, deadline - Date.now()),
           killSignal: "SIGKILL",
-        },
-      );
+          onStdoutChunk(chunk, cancel) {
+            stream.push(chunk);
+            if (limit !== undefined && stream.capped(limit)) cancel("ETURNLIMIT");
+          },
+        });
+        return { run, ...stream.finish() };
+      };
+      const first = await invoke(locatePrompt(request.prompt, request.cwd, request.addDirs), request.maxTurns);
+      const { run, result, toolSteps, id } = first;
+      if (run.error?.code === "ETURNLIMIT") {
+        const capped: ProviderResult = {
+          costKnown: false,
+          costUsd: 0,
+          model: this.opts.model,
+          usage: tokenUsageOf(undefined),
+          turns: toolSteps,
+          durationMs: Date.now() - started,
+          terminalReason: "turns",
+          isError: true,
+          raw: { status: run.status, timedOut: false, result, stderr: run.stderr?.slice(-2000) },
+        };
+        if (!id || !request.outputSchema || deadline - Date.now() <= CLOSING_MIN_MS) return capped;
+        const settings = buildSettings([]);
+        settings.permissions.deny.push("read_file(*)");
+        writeFileSync(settingsFile, JSON.stringify(settings));
+        let diagnostic: string | undefined;
+        for (let attempt = 0; attempt < CLOSING_ATTEMPTS && deadline - Date.now() > CLOSING_MIN_MS; attempt++) {
+          const close = await invoke(closingMessage(diagnostic), CLOSING_STEPS, id);
+          const { signal } = close.run;
+          if (signal === "SIGINT" || signal === "SIGTERM") throw new InterruptedError(`agy was stopped by ${signal}`);
+          capped.durationMs = Date.now() - started;
+          capped.turns += close.toolSteps || (close.result?.num_turns ?? (close.result ? 1 : 0));
+          if (
+            close.run.error ||
+            close.run.status !== 0 ||
+            close.result?.status !== "SUCCESS" ||
+            (close.id && close.id !== id) ||
+            (close.result.conversation_id && close.result.conversation_id !== id)
+          )
+            break;
+          capped.usage = addUsage(capped.usage!, tokenUsageOf(close.result.usage));
+          if (this.price) capped.costUsd += costOf(close.result.usage, this.price);
+          const answer = resolveAnswer(close.result, request.outputSchema);
+          if (answer.value !== undefined) {
+            this.warnDropped(answer.dropped);
+            return {
+              ...capped,
+              terminalReason: "success",
+              isError: false,
+              structuredOutput: answer.value,
+              text: close.result.response,
+              raw: { status: close.run.status, timedOut: false, result: close.result, stderr: close.run.stderr?.slice(-2000) },
+            };
+          }
+          diagnostic = answer.diagnostic ?? "the answer did not match the required schema";
+        }
+        return capped;
+      }
       const durationMs = Date.now() - started;
       const timedOut = run.error?.code === "ETIMEDOUT";
       if (!timedOut && (run.error || !run.stdout)) {
         throw new Error(`agy did not run (status ${run.status}): ${run.error ?? run.stderr}`);
       }
-      const { result, toolSteps } = readEvents(run.stdout ?? "");
       const text = result?.response;
       const succeeded = !timedOut && run.status === 0 && result?.status === "SUCCESS";
       const resolved = succeeded && request.outputSchema ? resolveAnswer(result, request.outputSchema) : undefined;
       const structuredOutput = resolved?.value;
-      if (resolved?.dropped) {
-        (this.opts.warn ?? ((line: string) => process.stderr.write(`${line}\n`)))(
-          `antigravity: dropped ${resolved.dropped} item(s) that did not match the schema and kept the rest of the answer.`,
-        );
-      }
+      this.warnDropped(resolved?.dropped);
       const isError = !succeeded || (request.outputSchema !== undefined && structuredOutput === undefined);
       let errorText: string | undefined;
       if (timedOut) errorText = `agy timed out after ${timeoutMs} ms`;
@@ -486,7 +579,6 @@ export class AntigravityProvider implements ProviderAdapter {
         usage: tokenUsageOf(result?.usage),
         turns: toolSteps > 0 ? toolSteps : (result?.num_turns ?? 1),
         durationMs,
-        // `agy` has no spend or turn cap (`request.maxTurns` is not used); only the time limit ends a call early.
         terminalReason: timedOut ? "timeout" : isError ? "error" : "success",
         isError,
         ...(errorText ? { errorText } : {}),

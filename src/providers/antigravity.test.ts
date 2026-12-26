@@ -762,3 +762,101 @@ describe("getProvider", () => {
     expect(() => getProvider("antigravity", { model: "gemini-4-neon", dryRun: false, effort: "low" })).toThrow("only in `wachiman local`");
   });
 });
+
+const update = (step_index: number, step_type = "tool", state = "DONE") =>
+  JSON.stringify({ event: "step_update", step_update: { step_index, step_type, state } });
+const parallel = [
+  update(1, "agent_response"),
+  ...[2, 3, 4].map((i) => update(i, "tool", "ACTIVE")),
+  update(3),
+  update(3),
+  update(2),
+  update(4),
+].join("\n");
+
+function cappedProvider(close: string, init = '{"event":"init","conversation_id":"c1"}') {
+  const binary = stubBinary(`input=$(cat)
+id=$(${flagValue("--conversation")})
+if [ -z "$id" ]; then
+  echo '${init}'
+  echo '${parallel}'
+  sleep 0.05
+  printf '%s' '{"event":"step_'
+  sleep 0.02
+  echo 'update","step_update":{"step_index":5,"step_type":"agent_response","state":"DONE"}}'
+  echo '${update(6)}'
+  sleep 0.3
+  exit 1
+fi
+[ "$id" = c1 ] || exit 2
+echo "$input" | grep -q 'Your reading time is over' || exit 3
+echo "$input" | grep -q 'the prompt' && exit 4
+grep -Fq 'read_file(*)' "$(${flagValue("--settings")})" || exit 5
+${close}`);
+  return new AntigravityProvider({ model: "gemini-4-neon", effort: "high", binary });
+}
+const capped = {
+  ...request,
+  maxTurns: 2,
+  outputSchema: { type: "object", required: ["findings"], properties: { findings: { type: "array" } } },
+};
+describe("Antigravity reading turns", () => {
+  test("resumes after two reading turns including three parallel reads", async () => {
+    const result = await cappedProvider(`echo '${SUCCESS_LINE()}'`).run(capped);
+    expect(result.terminalReason).toBe("success");
+    expect(result.structuredOutput).toEqual({ findings: [] });
+    expect(result.turns).toBe(5);
+    expect(result.costKnown).toBe(false);
+    expect(result.usage?.input).toBe(10418);
+  });
+  test("parallel reads below the cap keep the original answer and accounting", async () => {
+    const binary = stubBinary(`cat >/dev/null
+echo '${parallel}'
+sleep 0.05
+echo '${SUCCESS_LINE()}'`);
+    const result = await new AntigravityProvider({ model: "gemini-4-neon", effort: "high", binary }).run(capped);
+    expect(result.terminalReason).toBe("success");
+    expect(result.turns).toBe(3);
+    expect(result.costKnown).toBe(true);
+  });
+  test("retries one schema miss and accepts a wrapped answer", async () => {
+    const result = await cappedProvider(`if [ -f tried ]; then
+echo "$input" | grep -q 'not accepted' || exit 1
+echo '{"event":"result","result":{"status":"SUCCESS","response":"Answer {\\"findings\\":[]}"}}'
+else
+touch tried
+echo '${SUCCESS_LINE().replace('"findings":[]', '"wrong":[]')}'
+fi`).run(capped);
+    expect(result.structuredOutput).toEqual({ findings: [] });
+    expect(result.turns).toBe(6);
+    expect(result.usage?.input).toBe(10418);
+  });
+  test("failed closings keep the cap", async () => {
+    for (const close of [
+      "exit 1",
+      `echo '${SUCCESS_LINE().replace('"findings":[]', '"wrong":[]')}'`,
+      `echo '${update(1)}'
+echo '${update(2, "model")}'
+echo '${update(3)}'
+sleep 0.3
+echo '${SUCCESS_LINE()}'`,
+    ]) {
+      const result = await cappedProvider(close).run(capped);
+      expect(result.terminalReason).toBe("turns");
+      expect(result.structuredOutput).toBeUndefined();
+      expect(result.costKnown).toBe(false);
+    }
+  });
+  test("needs time, a schema and an id to resume", async () => {
+    for (const [req, init] of [
+      [{ ...capped, timeoutMs: 5000 }, undefined],
+      [{ ...capped, outputSchema: undefined }, undefined],
+      [capped, '{"event":"init"}'],
+    ] as const) {
+      expect((await cappedProvider("kill -TERM $$", init).run(req)).terminalReason).toBe("turns");
+    }
+  });
+  test("an interrupt while closing stops the review", async () => {
+    for (const signal of ["INT", "TERM"]) await expect(cappedProvider(`kill -${signal} $$`).run(capped)).rejects.toThrow(`SIG${signal}`);
+  });
+});
