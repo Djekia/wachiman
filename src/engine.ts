@@ -3263,6 +3263,12 @@ export const MIN_BATCH_USD = 0.05;
 export const BATCH_CONCURRENCY = 4;
 
 /**
+ * Calls in a row that end in an unclassified error with no output, no tokens and no cost, after which a review starts
+ * no more. The provider is down or refuses in words no rule knows: one run made 80 such calls over 40 batches.
+ */
+export const DEAD_CALLS_LIMIT = 4;
+
+/**
  * What the pull request's automatic runs have spent, and the ceilings the engine already told
  * the owner about. Both come only from the engine's own signed footers (`readAutoCost`,
  * `readCeilingNotice`): `github-actions[bot]` is shared by every workflow of the repository, and
@@ -4841,6 +4847,7 @@ export async function reviewChange(input: ReviewInput, options: ReviewOptions, d
   // The first unclassified error, kept for the message of the final throw.
   let otherError: string | undefined;
   const rejectedFiles: string[] = [];
+  const deadFiles: string[] = [];
   // Files of a batch that was started and then stopped on its budget, so no model refused them:
   // like the batches never started, they were not reached (docs/features/incremental-review.md).
   const budgetCut: string[] = [];
@@ -4848,6 +4855,13 @@ export async function reviewChange(input: ReviewInput, options: ReviewOptions, d
     if (!r) return;
     if (r.kind === "other") otherError ??= r.text;
     else rejection ??= { kind: r.kind, text: r.text };
+  };
+  // Calls in a row, over all batches, that failed with an unclassified error before the model did anything.
+  let deadCalls = 0;
+  const noteCall = (r: BatchResult) => {
+    const dead = r.rejection?.kind === "other" && !r.output && r.costUsd === 0 && r.usage.output === 0;
+    deadCalls = dead ? deadCalls + 1 : 0;
+    if (deadCalls === DEAD_CALLS_LIMIT) core.warn(`${deadCalls} calls in a row failed before any work; no more calls are started.`);
   };
 
   // Batches run side by side, at most `BATCH_CONCURRENCY` at a time, launched in risk order. Each
@@ -4859,6 +4873,7 @@ export async function reviewChange(input: ReviewInput, options: ReviewOptions, d
     parts: { label: string; output: ReviewOutput }[];
     notRun: string[];
     rejectedFiles: string[];
+    deadFiles: string[];
     budgetCut: string[];
     usage: TokenUsage;
     budgetError: boolean;
@@ -4893,11 +4908,12 @@ export async function reviewChange(input: ReviewInput, options: ReviewOptions, d
   const acquire = async (
     id: number,
     launching: boolean,
-  ): Promise<{ usd: number; runLimited: boolean; skipK9: boolean } | { why: "rejected" | "budget" | "failed" }> => {
+  ): Promise<{ usd: number; runLimited: boolean; skipK9: boolean } | { why: "rejected" | "dead" | "budget" | "failed" }> => {
     const fullCalls = launching ? launchCallsOf(id) : 1;
     for (;;) {
       if (fatal) return { why: "failed" };
       if (rejection) return { why: "rejected" };
+      if (deadCalls >= DEAD_CALLS_LIMIT) return { why: "dead" };
       if (!launching || inFlight < BATCH_CONCURRENCY) {
         const left = room();
         // Why: docs/costs.md, "Near a review's budget".
@@ -4923,6 +4939,7 @@ export async function reviewChange(input: ReviewInput, options: ReviewOptions, d
       parts: [],
       notRun: [],
       rejectedFiles: [],
+      deadFiles: [],
       budgetCut: [],
       usage: NO_USAGE,
       budgetError: false,
@@ -4964,6 +4981,7 @@ export async function reviewChange(input: ReviewInput, options: ReviewOptions, d
     notify();
     out.usage = addUsage(out.usage, first.usage);
     noteRejection(first.rejection);
+    noteCall(first);
     if (first.rejection) out.rejections.push(first.rejection);
     if (first.hunkLedgerBatch) out.ledger.push(first.hunkLedgerBatch);
     if (first.evidenceTrace) out.evidenceTraces.push(first.evidenceTrace);
@@ -5036,6 +5054,7 @@ export async function reviewChange(input: ReviewInput, options: ReviewOptions, d
       cost += retry.costUsd;
       split = { initialCostUsd: first.costUsd, retryCostUsd: retry.costUsd, retryTurns: retry.turns };
       noteRejection(retry.rejection);
+      noteCall(retry);
       if (retry.rejection) out.rejections.push(retry.rejection);
       if (retry.budget || retry.stopped) out.anyLimit = true;
       if (retry.hunkLedgerBatch) out.ledger.push(retry.hunkLedgerBatch);
@@ -5049,16 +5068,20 @@ export async function reviewChange(input: ReviewInput, options: ReviewOptions, d
       else if (retry.budget) out.budgetCut.push(...leftFiles.map((f) => f.filename));
       status = left.length === 0 ? "reviewed after a retry" : `${left.length} file(s) left after a retry`;
     } else if (gaps.length > 0) {
-      // The files are blamed on a refusal when this batch's own call was refused, or when another
-      // batch's refusal stopped the retry of a call that had no cause of its own (a budget or a limit).
+      // The files are blamed on a refusal or dead-call stop when this batch's own call was refused,
+      // or when another batch stopped the retry of a call that had no cause of its own (a budget or a limit).
       const refused = ownRefusal || (grant !== undefined && "why" in grant && grant.why === "rejected" && !first.budget && !first.stopped);
+      const deadStop = !refused && grant !== undefined && "why" in grant && grant.why === "dead" && !first.budget && !first.stopped;
       status = refused
         ? `${gaps.length} file(s) left: the provider rejected the call`
-        : first.stopped === "timeout"
-          ? `${gaps.length} file(s) left: the call timed out`
-          : `${gaps.length} file(s) left: budget spent`;
-      // A refused call or a spent budget is not the files' doing; a timeout may be, so it stays unexplained.
+        : deadStop
+          ? `${gaps.length} file(s) left: the provider failed ${DEAD_CALLS_LIMIT} calls in a row`
+          : first.stopped === "timeout"
+            ? `${gaps.length} file(s) left: the call timed out`
+            : `${gaps.length} file(s) left: budget spent`;
+      // A refused call, dead-call stop or spent budget is not the files' doing; a timeout may be, so it stays unexplained.
       if (refused) out.rejectedFiles.push(...firstFileGaps.map((f) => f.filename));
+      else if (deadStop) out.deadFiles.push(...firstFileGaps.map((f) => f.filename));
       else if (first.stopped !== "timeout") out.budgetCut.push(...firstFileGaps.map((f) => f.filename));
     }
     out.report = { ...out.report, status, turns, costUsd: cost, ...split };
@@ -5068,11 +5091,25 @@ export async function reviewChange(input: ReviewInput, options: ReviewOptions, d
   const running = new Set<Promise<void>>();
   for (const [i, batch] of batches.entries()) {
     const label = `Batch ${i + 1} of ${batches.length}`;
-    const skipped = (status: string, files: string[]): BatchOutcome => ({
-      report: { label, files: batch.files.length, lines: batch.lines, maxRisk: batch.maxRisk, status, turns: 0, costUsd: 0 },
+    const skipped = (why: "rejected" | "dead" | "budget", files: string[]): BatchOutcome => ({
+      report: {
+        label,
+        files: batch.files.length,
+        lines: batch.lines,
+        maxRisk: batch.maxRisk,
+        status:
+          why === "rejected"
+            ? "not run: provider rejected the call"
+            : why === "dead"
+              ? `not run: provider failed ${DEAD_CALLS_LIMIT} calls in a row`
+              : "not run: budget spent",
+        turns: 0,
+        costUsd: 0,
+      },
       parts: [],
-      notRun: status === "not run: budget spent" ? files : [],
-      rejectedFiles: status === "not run: budget spent" ? [] : files,
+      notRun: why === "budget" ? files : [],
+      rejectedFiles: why === "rejected" ? files : [],
+      deadFiles: why === "dead" ? files : [],
       budgetCut: [],
       usage: NO_USAGE,
       budgetError: false,
@@ -5089,9 +5126,10 @@ export async function reviewChange(input: ReviewInput, options: ReviewOptions, d
     const granted = await acquire(i, true);
     if ("why" in granted) {
       if (granted.why === "failed") break;
-      const files = batch.files.map((f) => f.filename);
-      outcomes[i] =
-        granted.why === "rejected" ? skipped("not run: provider rejected the call", files) : skipped("not run: budget spent", files);
+      outcomes[i] = skipped(
+        granted.why,
+        batch.files.map((f) => f.filename),
+      );
       continue;
     }
     // A batch that threw while this one waited for its slot: give the money back and start nothing.
@@ -5130,6 +5168,7 @@ export async function reviewChange(input: ReviewInput, options: ReviewOptions, d
     parts.push(...outcome.parts);
     notRun.push(...outcome.notRun);
     rejectedFiles.push(...outcome.rejectedFiles);
+    deadFiles.push(...outcome.deadFiles);
     budgetCut.push(...outcome.budgetCut);
     usage = addUsage(usage, outcome.usage);
     if (outcome.budgetError) budgetError = true;
@@ -5319,6 +5358,7 @@ export async function reviewChange(input: ReviewInput, options: ReviewOptions, d
   for (const [paths, reason] of [
     [budgetCut, "not reached: the call ran out of its budget"],
     [rejectedFiles, "not reached: the provider rejected the call"],
+    [deadFiles, `not reached: the provider failed ${DEAD_CALLS_LIMIT} calls in a row`],
   ] as const) {
     for (const path of paths) {
       merged.files_skipped = merged.files_skipped.filter((s) => s.path !== path);
