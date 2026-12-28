@@ -177,6 +177,14 @@ export function sectionOf(f: {
   return "main";
 }
 
+/** Summary-only `consider` when verification is inconclusive; unreached findings fail open (docs/features/verify.md). */
+export function isQuietInconclusiveConsider(f: {
+  severity: Severity;
+  verification?: Pick<FindingVerification, "status" | "unreached">;
+}): boolean {
+  return f.severity === "consider" && f.verification?.status === "inconclusive" && !f.verification.unreached;
+}
+
 const UNVERIFIED: FindingVerification = { status: "unverified", reason: "", checked: [] };
 
 /** Findings nobody verified (verification off, or an info notice): origin unknown, status unverified. */
