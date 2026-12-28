@@ -16,9 +16,13 @@ pull requests). It reports and never gates.
   batch's `evidence.json` and of every prompt. A row that differs between base and head is flagged
   `changed`. The temporary run directory named in each prompt is replaced before hashing, and the
   evidence digest leaves out the wall-clock cap and time-box notes.
-- Time, as the median of the runs (3 when the first run takes under 60 s, else 1): input build
-  (git diff and snapshot), filter, split, plan batches, `reviewChange` in total, and the evidence
-  step summed over batches and for the slowest batch.
+- Time, as the median of the runs (3 when `reviewChange` takes under 10 s on the first run, else 1):
+  input build (git diff and snapshot), filter, split, plan batches, `reviewChange` in total, and the
+  evidence step summed over batches and for the slowest batch.
+
+A case that runs once (10 s or more) has a single timing that includes the cold module load and JIT,
+and its digests are not checked for stability between runs; the report says so. `--runs 3` overrides
+this in a local run.
 
 ## What it does not measure
 
@@ -26,6 +30,10 @@ The model (latency, cost, answer quality), the GitHub API, and posting a review.
 about findings: the stub never reports one. Timings come from one base-then-head round, and the CLI
 benchmark (`cli-bench.yml`) measured single rounds differing by up to 14% on the same runner; trust the
 size metrics exactly and a timing only when it moves by more than about 15%.
+
+`WACHIMAN_ADAPTIVE_SQUAD`, `WACHIMAN_VERIFY` and `WACHIMAN_MEMORY_PROPOSALS` are pinned to `0`, as in
+`scripts/cli-bench.ts`. The benchmark measures the patrol batch pipeline deterministically, without
+squad escalations or gap retries that the stub cannot answer.
 
 ## Run it locally
 
@@ -47,9 +55,18 @@ bun scripts/pipeline-bench/compare.ts --base base.jsonl --head head.jsonl
 measure). A metric whose optional API is missing is `n/a`.
 
 Each side first reads every git object of the case once, untimed (`git cat-file --batch-all-objects`),
-so the first engine measured does not pay the cold git object cache that the second one would otherwise get for free. Only the git cache is warmed: the first timed run still pays module load and JIT, which the median of 3 runs absorbs. If the stub
-cannot parse a batch's file list from the engine's prompt, the result carries `harnessMismatch` and
-the report prints a warning.
+so the first engine measured does not pay the cold git object cache that the second one would otherwise get for free. Only the git cache is warmed: the first timed run still pays module load and JIT, which the median of 3 runs absorbs (a single-run case keeps it).
+
+## How the stub answers
+
+`stub.ts` imports nothing from `src/`, because `run.ts` loads the engine under test from `--src` at
+run time and the base side can be an older version. For each batch call it reads the file list from
+the prompt (including the single-part wording that points back to the full file list), scrubs the
+random run directory before hashing, and answers any `## Hunk ledger` section with `"trivial"`
+claims so `patrol-v2` does not retry every batch; when no ledger section is present it leaves
+`hunk_ledger` out so older engines work unchanged. If the stub cannot parse a batch's file list or
+hunk list from the engine's prompt, the result carries `harnessMismatch` and the report prints a
+warning.
 
 ## Add a case
 
