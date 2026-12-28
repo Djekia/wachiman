@@ -53,10 +53,10 @@ on its install step to pin the hash. The script installs only the binary; it doe
 | --- | --- |
 | Tools `read`, `glob`, `grep` | `--tools Read,Glob,Grep` and `--allowedTools Read,Glob,Grep` |
 | A spend cap | `--max-budget-usd <n>` |
-| A turn cap | `--max-turns <WACHIMAN_MAX_TURNS>` (default 40). Hidden from `claude --help` but accepted; a call that reaches it exits with `subtype: "error_max_turns"` and no answer, which the adapter reports as `turns` |
-| A wall-clock limit | Not a flag: the adapter ends the process with `SIGKILL` after `WACHIMAN_CALL_TIMEOUT_S` (default 900) and reports `timeout`. The call is synchronous, so a grace period with `SIGTERM` first is not possible, and `claude -p` prints its result only when it ends |
+| A turn cap | `--max-turns <WACHIMAN_MAX_TURNS>` (default 40). A structured call that reaches it can [still return an answer](#when-the-turn-cap-stops-a-call) |
+| A wall-clock limit | The adapter ends the process with `SIGKILL` after `WACHIMAN_CALL_TIMEOUT_S` (default 900). This includes any closing messages |
 | The head and extra directories | `--add-dir <head>` and `--add-dir <dir>` for each; the process itself starts in an empty scratch directory (see "Start outside the head") |
-| An output schema | `--output-format json --json-schema <schema>` |
+| An output schema | `--json-schema <schema>` with `--input-format stream-json --output-format stream-json --verbose` for turn-capped requests. Other calls use `--output-format json` |
 | The prompt via stdin | The prompt, preceded by the absolute paths of the head and the scratch files, on stdin, never as an argument (a large diff would exceed Linux's 128 KB limit) |
 | The model | `--model <WACHIMAN_MODEL>` |
 | The reasoning effort | `--effort <WACHIMAN_EFFORT>` (default `high`, always passed; Claude Code's own default changed in 2.1.94; new in v1.4.0) |
@@ -65,6 +65,31 @@ Always added by the adapter, whatever the engine asks: `--restricted`, `--strict
 `--settings <claude-code.settings.json>` and `--disallowedTools
 Bash,Read(//proc/**),Grep(//proc/**),Glob(//proc/**)`. The settings file denies the same set.
 
+
+## When the turn cap stops a call
+
+For a structured call with a turn cap, Wachiman sends the original prompt as one user message
+and keeps stdin open until Claude reports a result. A result other than `error_max_turns` ends
+the call as usual. At the turn cap, Wachiman asks the same process for the answer from what it
+has read. It can send one more closing message if the first answer is missing or invalid. Only
+a closing answer that passes the schema check replaces the original `turns` result.
+
+The process keeps its original model, effort, tools, system prompt, schema and limits. Each
+closing message needs more than 20 seconds and at least $0.05 of known budget left. Claude
+applies its turn cap separately to each message, so Wachiman also stops a closing message on
+its second assistant turn that requests reading tools. Parallel reads with one message ID count
+once. The `StructuredOutput` tool submits the answer and consumes no reading turn.
+
+The adapter processes one line at a time, discards tool content and keeps the results for
+accounting. It adds `usage` and `num_turns` across messages and uses the latest cumulative
+`total_cost_usd` once. If the process dies during closing, the cost is unknown and the engine
+counts the cap. Closing needs no transcript. Local calls keep `--no-session-persistence`.
+
+**Live checks on Linux with Sonnet 5.5.** Both Claude Code 2.1.304 (the CI pin) and 2.1.336
+returned a value from a synthetic file after a one-turn cap on a subscription. The adapter run
+on 2.1.336 reported $0.0078511, equal to Claude's final total, and left no session file or scratch
+project in the profile. In a separate 2.1.336 run, the third message hit the process's $0.012
+soft cap at $0.0121428 cumulative spend. The live checks did not use CI credentials.
 
 ## The CI subscription token (`oauth-token` mode)
 

@@ -32,6 +32,8 @@ export function spawnCapture(
     timeoutMs: number;
     maxBuffer: number;
     killSignal?: NodeJS.Signals;
+    /** See docs/providers/claude-code.md#when-the-turn-cap-stops-a-call. */
+    onStdoutLine?: (line: string, cancel: (code: string) => void) => string | null | undefined;
     /**
      * Called with each stdout chunk as it arrives. `cancel(code)` kills the child through the same
      * path as the time limit and makes the outcome carry `error.code` (default `ECANCELLED`).
@@ -70,6 +72,25 @@ export function spawnCapture(
       child.stderr.destroy();
       resolve({ stdout, stderr, status, signal, ...(error ? { error } : {}) });
     };
+    let partial = "";
+    const consume = (chunk: string) => {
+      for (const [i, piece] of chunk.split("\n").entries()) {
+        if (settled || error || child.stdin.writableEnded) return;
+        if (i > 0) {
+          const reply = opts.onStdoutLine!(partial, cancel);
+          partial = "";
+          bytes.stdout = 0;
+          if (reply === null) {
+            child.stdin.end();
+            return;
+          }
+          if (reply !== undefined) child.stdin.write(reply);
+        }
+        bytes.stdout += Buffer.byteLength(piece);
+        if (bytes.stdout > opts.maxBuffer) return fail("ENOBUFS");
+        partial += piece;
+      }
+    };
     const collect = (sink: "stdout" | "stderr") => (chunk: string) => {
       if (settled) return;
       bytes[sink] += Buffer.byteLength(chunk);
@@ -84,7 +105,12 @@ export function spawnCapture(
     };
     child.stdout.setEncoding("utf8");
     child.stderr.setEncoding("utf8");
-    child.stdout.on("data", collect("stdout"));
+    child.stdout.on("data", opts.onStdoutLine ? consume : collect("stdout"));
+    if (opts.onStdoutLine)
+      child.stdout.on("end", () => {
+        if (partial) consume("\n");
+        if (!child.stdin.writableEnded) child.stdin.end();
+      });
     child.stderr.on("data", collect("stderr"));
     // A child that exits before reading its prompt closes the pipe: the exit status says what happened.
     child.stdin.on("error", () => {});
@@ -103,6 +129,7 @@ export function spawnCapture(
         setTimeout(() => finish(status, signal), PIPE_GRACE_MS).unref();
       }
     });
-    child.stdin.end(opts.input);
+    if (opts.onStdoutLine) child.stdin.write(opts.input ?? "");
+    else child.stdin.end(opts.input);
   });
 }
