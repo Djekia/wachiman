@@ -297,6 +297,7 @@ import {
 } from "./prompt-v2";
 import { renderDataPathQuestions, renderLedgerObligations, resolveObligations, selectQuestions, type DataPathQuestion } from "./questions";
 import { buildRiskMap, wellFormed, type JudgementItem, type RiskFact, type RiskMap } from "./risk";
+import { linguistExcluded, type AttributeFile } from "./linguist";
 import { ASK_SCHEMA, buildAskPrompt, checkRefs, isAskAnswer, renderAnswer } from "./ask";
 
 export type { Profile, ResultFinding, ReviewChange, ReviewInput, ReviewResult, Stop } from "./formats";
@@ -810,14 +811,14 @@ export function resolveScope(words: string[], filenames: string[]) {
   return { paths, ignored: words.filter((w) => !paths.includes(w)) };
 }
 
-export function filterFiles(files: ReviewFile[], exclude: string[], scope: string[]) {
+export function filterFiles(files: ReviewFile[], exclude: string[], scope: string[], excludePaths?: ReadonlySet<string>) {
   const globs = exclude.map((pattern) => new Bun.Glob(pattern));
   const inScope = (name: string) => scope.length === 0 || scope.some((p) => underPath(name, p));
   const kept: ReviewFile[] = [];
   const dropped: ReviewFile[] = [];
   for (const f of files) {
     if (!inScope(f.filename)) continue;
-    (globs.some((g) => g.match(f.filename)) ? dropped : kept).push(f);
+    (globs.some((g) => g.match(f.filename)) || excludePaths?.has(f.filename) ? dropped : kept).push(f);
   }
   return { kept, dropped };
 }
@@ -2234,7 +2235,7 @@ export function baseSha(gh: GhFn, repo: string, pr: number) {
 function fileAtBase(gh: GhFn, repo: string, path: string, sha: string): InstructionFile | null {
   let raw: string;
   try {
-    raw = gh(["api", `repos/${repo}/contents/${path}?ref=${sha}`]);
+    raw = gh(["api", `repos/${repo}/contents/${path.split("/").map(encodeURIComponent).join("/")}?ref=${sha}`]);
   } catch (error) {
     if (error instanceof GhError && error.status === 404) return null;
     throw error;
@@ -2244,6 +2245,41 @@ function fileAtBase(gh: GhFn, repo: string, path: string, sha: string): Instruct
   // The contents API sends no content for a file over 1 MB.
   if (meta.encoding !== "base64") return { path, content: "", truncated: true };
   return instructionFileOf(path, Buffer.from(meta.content ?? "", "base64"));
+}
+
+const MAX_ATTRIBUTE_FILES = 50;
+
+/**
+ * The `.gitattributes` files of the base commit, through the same API and token as every other base
+ * read. One recursive tree read finds them; a truncated tree leaves only the root file. A file the
+ * API cannot send whole is skipped, since half an attributes file would mark the wrong files.
+ */
+export function readBaseAttributeFiles(gh: GhFn, repo: string, sha: string, log: (line: string) => void): AttributeFile[] {
+  const tree = JSON.parse(gh(["api", `repos/${repo}/git/trees/${sha}?recursive=1`])) as {
+    tree?: { path: string; type: string }[];
+    truncated?: boolean;
+  };
+  let paths: string[];
+  if (tree.truncated) {
+    log("The base commit's file tree is too large to list; only the root .gitattributes is read for linguist marks.");
+    paths = [".gitattributes"];
+  } else {
+    paths = (tree.tree ?? [])
+      .filter((e) => e.type === "blob" && (e.path === ".gitattributes" || e.path.endsWith("/.gitattributes")))
+      .map((e) => e.path);
+    if (paths.length > MAX_ATTRIBUTE_FILES) {
+      log(`The base commit has ${paths.length} .gitattributes files; only the first ${MAX_ATTRIBUTE_FILES} are read for linguist marks.`);
+      paths = paths.slice(0, MAX_ATTRIBUTE_FILES);
+    }
+  }
+  const files: AttributeFile[] = [];
+  for (const path of paths) {
+    const file = fileAtBase(gh, repo, path, sha);
+    if (!file) continue;
+    if (file.truncated) log(`${path} is too large to read through the API and is skipped for linguist marks.`);
+    else files.push({ path, content: file.content });
+  }
+  return files;
 }
 
 /** An instruction file from its bytes, cut at `MAX_INSTRUCTION_BYTES`. Shared by every connector. */
@@ -4376,6 +4412,8 @@ export interface ReviewOptions {
   batchChars: number;
   /** On top of `DEFAULT_EXCLUDE`. */
   exclude: string[];
+  /** Exact paths left out as well: the files the base commit marks `linguist-generated` or `linguist-vendored`. */
+  excludePaths?: ReadonlySet<string>;
   maxTurns: number;
   callTimeoutS: number;
   model: string;
@@ -4647,7 +4685,7 @@ export async function reviewChange(input: ReviewInput, options: ReviewOptions, d
     },
   };
   const { change } = input;
-  const filtered = filterFiles(input.files, [...DEFAULT_EXCLUDE, ...options.exclude], input.scope);
+  const filtered = filterFiles(input.files, [...DEFAULT_EXCLUDE, ...options.exclude], input.scope, options.excludePaths);
   const { dropped } = filtered;
   // The lockfiles the exclusion dropped, read without a model (`review.lockfile_check`; repository-settings opt-in rule).
   const lockfile = input.lockfileCheck ? lockfileCheckOf(dropped, input.headDir) : { findings: [], unchecked: [] };
@@ -6306,6 +6344,8 @@ export function githubReviewInput(p: {
   rewrittenAssertions?: boolean;
   /** `review.lockfile_check` is on at the base commit. */
   lockfileCheck?: boolean;
+  /** `review.linguist_exclude` is on at the base commit. */
+  linguistExclude?: boolean;
   /** `review.adr_dir` at the base commit; omitted for the default. */
   adrDirs?: string[];
   /** The repository's own prompt, read at the base commit. Omitted when none is set or the base's copy cannot be used. */
@@ -6346,6 +6386,7 @@ export function githubReviewInput(p: {
     ...(p.siblingConventions ? { siblingConventions: true as const } : {}),
     ...(p.rewrittenAssertions ? { rewrittenAssertions: true as const } : {}),
     ...(p.lockfileCheck ? { lockfileCheck: true as const } : {}),
+    ...(p.linguistExclude ? { linguistExclude: true as const } : {}),
     ...(p.adrDirs ? { adrDirs: p.adrDirs } : {}),
     ...(p.ownPrompt ? { ownPrompt: p.ownPrompt } : {}),
   };
@@ -6712,7 +6753,6 @@ export async function review(
     const unreadNames = new Set(resumed);
     files = [...files.filter((f) => !unreadNames.has(f.filename)), ...carried];
   }
-  const { kept, dropped } = filterFiles(files, [...DEFAULT_EXCLUDE, ...config.exclude], paths);
   const headDir = deps.repoDir ?? process.cwd();
   // The base commit and its `.wachiman.yml` policy, read once and only when something needs them.
   let basePolicy: { base: string; policy: ReviewPolicy } | undefined;
@@ -6723,6 +6763,31 @@ export async function review(
     }
     return basePolicy;
   };
+  /** Of `candidates`, the files the base commit marks; never fails the run, so an unreadable base leaves every file in. */
+  const linguistMarked = (candidates: ReviewFile[]): Set<string> => {
+    let base: string;
+    try {
+      const at = policyAtBase();
+      // `review.linguist_exclude` is off unless the base's `.wachiman.yml` turns it on (repository-settings opt-in rule).
+      if (!at.policy.linguistExclude) return new Set<string>();
+      base = at.base;
+    } catch (error) {
+      deps.log(
+        `linguist-generated and linguist-vendored are not applied: the base commit could not be read (${error instanceof Error ? error.message : String(error)}).`,
+      );
+      return new Set<string>();
+    }
+    return linguistExcluded(
+      candidates.map((f) => f.filename),
+      { repoDir: headDir, baseSha: base, readBaseAttributes: () => readBaseAttributeFiles(gh, repo, base, deps.log), log: deps.log },
+    );
+  };
+  const filtered = filterFiles(files, [...DEFAULT_EXCLUDE, ...config.exclude], paths);
+  // With `review.linguist_exclude` on, files the base commit's `.gitattributes` marks `linguist-generated`
+  // or `linguist-vendored` leave the review like the default excludes; the head's `.gitattributes` is never read.
+  const marked = filtered.kept.length > 0 ? linguistMarked(filtered.kept) : new Set<string>();
+  const kept = filtered.kept.filter((f) => !marked.has(f.filename));
+  const dropped = [...filtered.dropped, ...filtered.kept.filter((f) => marked.has(f.filename))];
   // A push with nothing to send a model that still changed a lockfile (`review.lockfile_check`; repository-settings opt-in rule):
   // the check needs no model, so its findings are posted as a review, at no cost. False when the
   // setting is off, no lockfile of a checked kind changed, or the check found nothing.
@@ -6759,7 +6824,8 @@ export async function review(
       threads: [],
       lockfileCheck: true,
     });
-    const result = await reviewChange(input, reviewOptionsOf(config, 0), deps);
+    // The marked files stay out here too, or `reviewChange` would list them as not reviewed.
+    const result = await reviewChange(input, { ...reviewOptionsOf(config, 0), ...(marked.size > 0 ? { excludePaths: marked } : {}) }, deps);
     if (result.findings.length === 0) return false;
     // Not flagged automatic: the run cost nothing, and a $0.00 automatic run would be counted by the ceiling.
     const built = githubReview(result, {
@@ -6831,6 +6897,7 @@ export async function review(
       siblingConventions,
       rewrittenAssertions,
       lockfileCheck,
+      linguistExclude,
       adrDirs,
       ownPrompt: ownPromptSetting,
     },
@@ -6939,6 +7006,7 @@ export async function review(
     siblingConventions,
     rewrittenAssertions,
     lockfileCheck,
+    linguistExclude,
     adrDirs,
     ...(ownPrompt ? { ownPrompt } : {}),
   });
@@ -6973,6 +7041,7 @@ export async function review(
   }
   const options: ReviewOptions = {
     ...reviewOptionsOf(config, totalBudget),
+    ...(marked.size > 0 ? { excludePaths: marked } : {}),
     ...(memory ? { memory } : {}),
     // The check of `holds while` reads the whole pull request, not the delta this run reviews.
     changedPaths: touchedPathsOf(prFiles),

@@ -76,7 +76,10 @@ All names are in `src/engine.ts` unless a file is given.
    ignored with a log line. If every word misses, the scope is empty and the request runs as an
    unscoped review (or, when the head was already reviewed, answers "Already reviewed").
    `filterFiles` then drops `DEFAULT_EXCLUDE` (lockfiles, build output, snapshots, source maps,
-   generated files) plus `WACHIMAN_EXCLUDE`. *Why:* paying a model to read a lockfile buys
+   generated files) plus `WACHIMAN_EXCLUDE`; with `review.linguist_exclude` on, `linguistExcluded`
+   (`src/linguist.ts`) also drops the files the base commit's `.gitattributes` marks `linguist-generated` or `linguist-vendored`: one
+   `git check-attr` against the base's attribute files read through the API, never the head's
+   ([configuration](configuration.md#generated-and-vendored-files-reviewlinguist_exclude)). *Why:* paying a model to read a lockfile buys
    nothing, and re-reading commits it already saw buys less. The dropped `bun.lock` and
    `package-lock.json` still get a deterministic check, with no model call, when the repository turns
    on `review.lockfile_check` (`src/lockfile-check.ts`): an added package nothing declares (one finding per

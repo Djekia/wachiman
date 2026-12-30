@@ -77,7 +77,7 @@ const MEMORY_KEYS = {
 
 /**
  * The `review` settings. Since v2.0.0 `commentsPointToDocs` is off unless the file says `true`
- * (repository-settings opt-in rule); the other three checks are on unless the file says `false`. A new key here needs a test for
+ * (repository-settings opt-in rule), and so is `linguistExclude`; the other three checks are on unless the file says `false`. A new key here needs a test for
  * the state it has when the file does not mention it.
  */
 export interface ReviewSettings {
@@ -89,6 +89,8 @@ export interface ReviewSettings {
   rewrittenAssertions?: boolean;
   /** Check a changed `bun.lock` or `package-lock.json` for undeclared packages and install-script allowances, with no model call. */
   lockfileCheck?: boolean;
+  /** Leave out of the review the files the base commit's `.gitattributes` marks `linguist-generated` or `linguist-vendored`. */
+  linguistExclude?: boolean;
   /** The directories that hold the repository's decision records, repository-relative with no trailing slash; absent means `docs/adr`. */
   adrDirs?: string[];
 }
@@ -97,6 +99,7 @@ const REVIEW_KEYS = {
   comments_point_to_docs: "commentsPointToDocs",
   rewritten_assertions: "rewrittenAssertions",
   lockfile_check: "lockfileCheck",
+  linguist_exclude: "linguistExclude",
   sibling_conventions: "siblingConventions",
 } as const;
 
@@ -413,6 +416,8 @@ export interface ReviewPolicy {
   rewrittenAssertions?: true;
   /** On unless the file says `false` (a v2.0.0 default). */
   lockfileCheck?: true;
+  /** True only when the file says so; absent means off. */
+  linguistExclude?: true;
   /** The decision-record directories when the file names others than `docs/adr`; absent otherwise. */
   adrDirs?: string[];
   ownPrompt?: OwnPromptSetting;
@@ -427,6 +432,7 @@ export function reviewPolicyOf(settings: RepoSettings | undefined, warn: (line: 
     ...(settings?.review?.siblingConventions !== false ? { siblingConventions: true as const } : {}),
     ...(settings?.review?.rewrittenAssertions !== false ? { rewrittenAssertions: true as const } : {}),
     ...(settings?.review?.lockfileCheck !== false ? { lockfileCheck: true as const } : {}),
+    ...(settings?.review?.linguistExclude === true ? { linguistExclude: true as const } : {}),
     ...(settings?.review?.adrDirs ? { adrDirs: settings.review.adrDirs } : {}),
     ...(settings?.prompt ? { ownPrompt: settings.prompt } : {}),
   };

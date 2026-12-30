@@ -52,7 +52,7 @@ flowchart TD
 | 5 | Batch floor = 0.6 × the model's per-batch mean, never below $0.05 | The cheapest first turn on pull request 287 cost $0.17; $0.05 buys nothing | — |
 | 6 | A batch whose call ended on its budget is not retried when that budget was the run's remaining room (below `batch_budget_usd`); a call cut at the per-call cap is still retried | A room-limited retry meets the same limit with less room; a cap-limited retry gets a fresh cap | — |
 | 7 | Partial comment: one count line, list collapsed; hidden marker unchanged | The 312-file comment was unreadable; the incremental-review partial marker is not touched | reuses incremental review |
-| 8 | `linguist-generated` and `linguist-vendored` from the base commit exclude a file | The owner's own marker, like `exclude`; base so a pull request cannot mark itself | reuses 0058's base-commit rule |
+| 8 | `linguist-generated` and `linguist-vendored` from the base commit exclude a file, behind `review.linguist_exclude` (off by default, per the opt-in rule that postdates this spec) | The owner's own marker, like `exclude`; base so a pull request cannot mark itself | [room gate](../features/room-gate.md) |
 | 9 | Release: `release: direct` for each layer, with a changelog line for the behaviour change | No flag: the old partial path is the defect | — |
 | 10 | Files touched only by commits listed in `.git-blame-ignore-revs` (read from the head) go to `format_model`, default Haiku at low effort; nothing is dropped | The standard place repositories name formatting commits; the owner wants them read, cheaper | [spend limits record](../research/2026-12-12-spend-limits-record.md) |
 

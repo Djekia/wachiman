@@ -108,7 +108,9 @@ them.
 
 > Nothing to review at `abc1234`: the N changed file(s) are all lockfiles, build output or generated, or outside the requested paths.
 
-The built-in exclude list (lockfiles, build output, generated files) removed every file, or your
+The built-in exclude list (lockfiles, build output, generated files) removed every file, the base
+commit's `.gitattributes` marks them `linguist-generated` or `linguist-vendored` (with
+[`review.linguist_exclude`](configuration.md#generated-and-vendored-files-reviewlinguist_exclude) on), or your
 paths matched only excluded files. `WACHIMAN_EXCLUDE` adds patterns where it can be set. See [configuration.md](configuration.md).
 A lockfile is excluded from the model's review on purpose. Since v2.0.0 a changed `bun.lock` or
 `package-lock.json` is still checked for undeclared packages and install-script allowances (no model call), unless the

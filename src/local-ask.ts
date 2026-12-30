@@ -21,6 +21,7 @@ import { askDistributed, type ResolvedSibling } from "./distributed";
 import { askErrorOf, reportRun, runOfAsk } from "./telemetry/report";
 import type { TelemetryRun } from "./telemetry/summary";
 import type { ResolvedRefs } from "./connectors/local-git";
+import { linguistExcluded } from "./linguist";
 import { annotateDiff, DEFAULT_EXCLUDE, filterFiles, renderInstructions, runProvider, type ReviewInput, type ReviewResult } from "./engine";
 import { historyRoot, readRuns, repositoryKey } from "./history/store";
 import { openUsageRun, runStartOf } from "./local-usage";
@@ -195,7 +196,15 @@ export async function runAsk(
     release = scope.release;
     const { input } = scope;
     // The same files the review would send (its excludes and its scope), so both read one change.
-    const { kept, dropped } = filterFiles(input.files, [...DEFAULT_EXCLUDE, ...config.exclude], input.scope);
+    const filtered = filterFiles(input.files, [...DEFAULT_EXCLUDE, ...config.exclude], input.scope);
+    const marked = input.linguistExclude
+      ? linguistExcluded(
+          filtered.kept.map((f) => f.filename),
+          { repoDir, baseSha: input.change.base.sha, log: io.stderr },
+        )
+      : new Set<string>();
+    const kept = filtered.kept.filter((f) => !marked.has(f.filename));
+    const dropped = [...filtered.dropped, ...filtered.kept.filter((f) => marked.has(f.filename))];
     if (kept.length === 0) {
       throw new UsageError(`No file in this scope is kept for review (${dropped.length} excluded): there is nothing to ask about.`);
     }

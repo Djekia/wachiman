@@ -714,6 +714,9 @@ are matched with `Bun.Glob` against each changed file's repository-relative path
 way the built-ins are written: `*.md` does not match `docs/a.md`, `**/*.md` matches at any depth.
 The reusable workflow has no input for `WACHIMAN_EXCLUDE`.
 
+With [`review.linguist_exclude`](#generated-and-vendored-files-reviewlinguist_exclude) on, the files
+the base commit's `.gitattributes` marks `linguist-generated` or `linguist-vendored` are left out too.
+
 When everything that changed is excluded or outside the requested scope, the run posts
 `Nothing to review at <sha>: …` and exits 0.
 
@@ -836,6 +839,7 @@ paths:                  # optional: places a person should always look at, see "
 #   sibling_conventions: false
 #   rewritten_assertions: false
 #   lockfile_check: false
+#   linguist_exclude: true   # off unless set
 #   adr_dir: docs/decisions   # where the decision records live; default docs/adr
 # Optional. The repository's own review prompt (see "The prompt key" below).
 # prompt:
@@ -928,7 +932,7 @@ without the prompt.
 Review behavior added after the first release ships off on `@v1`: a repository turns it on here, and upgrading
 1.x never turns it on for you. **Since v2.0.0** ([the version 2 defaults](research/2026-12-12-repository-settings-record.md#what-version-2-turns-on-and-what-stays-off))
 `sibling_conventions`, `rewritten_assertions` and `lockfile_check` are on unless the file sets them to `false`;
-`comments_point_to_docs` stays off. Every key is `true` or `false` (`adr_dir` is a directory); absent means the default in the table below.
+`comments_point_to_docs` and `linguist_exclude` stay off. Every key is `true` or `false` (`adr_dir` is a directory); absent means the default in the table below.
 It is read from the same commit as `paths`, in Actions and locally, whatever `model` and `effort`
 say. A value that is not `true` or `false` is ignored with a notice
 (`.wachiman.yml: review.comments_point_to_docs must be true or false, got ...; using false`) and
@@ -940,6 +944,7 @@ the behavior takes its default (`true` for the three that are on since v2.0.0).
 | `review.sibling_conventions` | `true` (`false` before v2.0.0) | [Sibling conventions](#sibling-conventions-reviewsibling_conventions): a new route, handler or similar is compared with its siblings. |
 | `review.rewritten_assertions` | `true` (`false` before v2.0.0) | The [rewritten-assertion rule](#the-rewritten-assertion-rule-reviewrewritten_assertions), described after the comment rule below. |
 | `review.lockfile_check` | `true` (`false` before v2.0.0) | The [lockfile check](#the-lockfile-check-reviewlockfile_check), described after the comment rule below. |
+| `review.linguist_exclude` | `false` | [Generated and vendored files](#generated-and-vendored-files-reviewlinguist_exclude): leave out the files the base commit's `.gitattributes` marks `linguist-generated` or `linguist-vendored`. |
 | `review.adr_dir` | `docs/adr` | The [decision-record directory](#the-decision-record-directory-reviewadr_dir) the prompts name and the edit notice watches. A directory or a list of them. |
 
 **The `memory` key ([repository memory](features/repository-memory.md)).**
@@ -1095,6 +1100,41 @@ normal review (it moves the review marker like any complete review and costs not
 review" notice. When the pull request also changes reviewable files, the findings join that review.
 If that review is skipped for its size ([room gate](features/room-gate.md)),
 the lockfile findings are skipped with it.
+
+#### Generated and vendored files (`review.linguist_exclude`)
+
+Off unless set. With it on, files your repository marks as generated or vendored are left out of the
+review like the built-in excludes: any file with
+`linguist-generated` or `linguist-vendored` set (`gen/** linguist-generated`, or `=true`) in a
+`.gitattributes` of the **base commit**. Wachiman reads the base commit's attributes, never the
+head's, so a pull request cannot take its own files out of its review by adding a mark;
+`wachiman local` and `wachiman local ask` read them at the merge-base of their range (with
+`--working-tree`, at `HEAD`). One `git check-attr` call answers for the whole run:
+
+- **On your machine,** it is `check-attr --source=<base>` in your clone, which needs git 2.40 or
+  newer. On an older git, or when the base commit is not in the clone, nothing is excluded and the
+  output says why.
+- **In a pull request run,** the checkout holds only the head, so nothing is fetched: the engine
+  lists the base commit's tree through the GitHub API with the run's own token, reads each
+  `.gitattributes` file there (only the root one when GitHub truncates the tree, at most 50), and
+  checks the changed paths against them in a throwaway repository. No git process sees a token, and
+  the workflow needs no fetch step or extra token scope. A base with no `.gitattributes` costs one
+  API call and starts no git process. If any read fails, nothing is excluded and the log says so.
+
+Marks with `=false` or `-linguist-generated` keep the file reviewed. Like the built-in patterns, a
+mark cannot be overridden by a path rule, and excluded files are only counted, not listed. New files
+under a directory the base marks stay excluded, and an edit to `.gitattributes` in the pull request
+is not applied (it raises no policy-changed notice either). A lockfile the base marks is still read
+by the [lockfile check](#the-lockfile-check-reviewlockfile_check), like any excluded lockfile.
+
+```yaml
+review:
+  linguist_exclude: true
+```
+
+It is off by default because it takes files out of a review that used to read them, and a repository
+that keeps third-party code under `linguist-vendored` may want a patch there read. This repository runs
+with it on before it is offered as ready.
 
 #### Sibling conventions (`review.sibling_conventions`)
 
