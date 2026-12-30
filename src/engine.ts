@@ -6824,7 +6824,8 @@ export async function review(
       threads: [],
       lockfileCheck: true,
     });
-    const result = await reviewChange(input, reviewOptionsOf(config, 0), deps);
+    // The marked files stay out here too, or `reviewChange` would list them as not reviewed.
+    const result = await reviewChange(input, { ...reviewOptionsOf(config, 0), ...(marked.size > 0 ? { excludePaths: marked } : {}) }, deps);
     if (result.findings.length === 0) return false;
     // Not flagged automatic: the run cost nothing, and a $0.00 automatic run would be counted by the ceiling.
     const built = githubReview(result, {

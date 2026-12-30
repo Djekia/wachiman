@@ -234,7 +234,10 @@ interface Posted {
   review?: { body: string; comments: { path: string; line: number; body: string }[] };
 }
 
-function fakeGh(posted: Posted, patch: string, settings: { base?: string; head?: string }, extra: object[] = [], failRead = false): GhFn {
+/** `attributes` is the base commit's root `.gitattributes`, served with its tree when the base turns `linguist_exclude` on. */
+type Settings = { base?: string; head?: string; attributes?: string };
+
+function fakeGh(posted: Posted, patch: string, settings: Settings, extra: object[] = [], failRead = false): GhFn {
   return (args, input) => {
     const line = args.join(" ");
     if (line.startsWith("api repos/o/r/pulls/7 ")) return BASE;
@@ -247,10 +250,24 @@ function fakeGh(posted: Posted, patch: string, settings: { base?: string; head?:
       return "{}";
     }
     if (args.includes("graphql")) return JSON.stringify({ data: { repository: { pullRequest: { reviewThreads: { nodes: [] } } } } });
+    if (line.includes(`git/trees/${BASE}?recursive=1`))
+      return JSON.stringify({
+        truncated: false,
+        tree: settings.attributes === undefined ? [] : [{ path: ".gitattributes", type: "blob" }],
+      });
     const m = /\/contents\/(.+)\?ref=(\S+)$/.exec(line);
     if (m) {
       if (failRead && m[1] === ".wachiman.yml") throw new GhError("gh: Server Error (HTTP 500)", 500, "Server Error");
-      const content = m[1] === ".wachiman.yml" ? (m[2] === BASE ? settings.base : m[2] === HEAD ? settings.head : undefined) : undefined;
+      const content =
+        m[1] === ".wachiman.yml"
+          ? m[2] === BASE
+            ? settings.base
+            : m[2] === HEAD
+              ? settings.head
+              : undefined
+          : m[1] === ".gitattributes" && m[2] === BASE
+            ? settings.attributes
+            : undefined;
       if (content === undefined) throw new GhError("gh: Not Found (HTTP 404)", 404, "Not Found");
       return JSON.stringify({ type: "file", encoding: "base64", content: Buffer.from(content).toString("base64") });
     }
@@ -260,7 +277,7 @@ function fakeGh(posted: Posted, patch: string, settings: { base?: string; head?:
 
 async function githubRun(
   patch: string,
-  settings: { base?: string; head?: string },
+  settings: Settings,
   extra: { files?: object[]; head?: Record<string, string | Buffer>; readFails?: boolean } = {},
 ) {
   const posted: Posted = {};
@@ -344,6 +361,20 @@ describe("a pull request in Actions that changes only bun.lock", () => {
   test("the setting false at the base turns the check off", async () => {
     const { posted } = await githubRun(PLANT_PATCH, { base: "review:\n  lockfile_check: false\n" });
     expect(posted.review?.body.split("\n")[0]).toContain("Nothing to review at `head123`");
+  });
+
+  test("with linguist_exclude on, a file the base marks generated stays out of the lockfile-only review", async () => {
+    const gen = { filename: "src/gen.ts", additions: 1, deletions: 0, status: "added", patch: "@@ -0,0 +1 @@\n+export const x = 1;" };
+    const { posted, provider } = await githubRun(
+      PLANT_PATCH,
+      { base: "review:\n  lockfile_check: true\n  linguist_exclude: true\n", attributes: "src/gen.ts linguist-generated\n" },
+      { files: [gen], head: { "src/gen.ts": "export const x = 1;\n" } },
+    );
+    expect(provider.requests).toHaveLength(0);
+    const body = posted.review?.body ?? "";
+    expect(posted.review?.comments).toHaveLength(2);
+    expect(body).not.toContain("src/gen.ts");
+    expect(readSignedStateBlock(body)).toMatchObject({ status: "complete" });
   });
 
   test("only the head turns it off: this review does not honour it", async () => {
