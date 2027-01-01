@@ -43,7 +43,7 @@ import { appendFileSync, existsSync, readFileSync, statSync, writeSync } from "n
 import { join, resolve } from "node:path";
 import { missingSettingsNotice, wantsRepoSettings, withoutFileModelAndEffort } from "./repo-settings";
 import { writeStepSummary, type CallCost } from "./cost";
-import { isAutomatic, loadConfig, UsageError } from "./config";
+import { isAutomatic, loadConfig, resolveModelDefaults, UsageError } from "./config";
 import { runTelemetry } from "./telemetry/command";
 import { runForget, runUsage } from "./usage-admin";
 import { parseHistoryArgs, runHistory } from "./history/command";
@@ -565,6 +565,16 @@ async function dispatch(argv: string[], env: Record<string, string | undefined>)
       return runPrState(parsed, defaultGh, io);
     }
     const { repoDir, rest: args } = extractRepoDir(argv);
+    if (mode === "eval") {
+      const { runEvalCommand } = await import("./eval/command");
+      return await runEvalCommand(
+        args.slice(1),
+        repoDir,
+        env,
+        { stdout: (text) => writeAll(1, text), stderr: (line) => console.error(line) },
+        { version: readVersion() },
+      );
+    }
     if (mode === "local") {
       // No GitHub: no token, no repository, no `gh` function anywhere on this path.
       const localArgs = parseLocalArgs(args.slice(1));
@@ -738,6 +748,8 @@ async function dispatch(argv: string[], env: Record<string, string | undefined>)
         config = { ...config, verifierModel: routed.verifierModel, verifierModelSource: routed.verifierModelSource };
       }
     }
+    // The model is final here (docs/features/patrol.md, "One reader").
+    config = resolveModelDefaults(config);
     const costs: CallCost[] = [];
     const ledgerNotes: string[] = [];
     // No `.wachiman.yml` at the base commit: say so in the log and the job summary, never in the review comment.

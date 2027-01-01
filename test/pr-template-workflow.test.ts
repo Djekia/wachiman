@@ -125,7 +125,7 @@ describe("pr-template.yml (reusable)", () => {
     expect(gate).toContain("github.event.issue.pull_request");
     expect(gate).toContain("inputs.operator != ''");
     expect(gate).toContain("github.event.comment.user.type != 'Bot'");
-    expect(gate).toContain("github.event.comment.user.login == inputs.operator");
+    expect(gate).toContain("contains(format(',{0},', inputs.operator), format(',{0},', github.event.comment.user.login))");
     expect(gate).toContain("startsWith(github.event.comment.body, '/format-pr')");
     // Not a Wachiman mention, so the review workflow's comment job never answers it with a model call.
     expect(gate).not.toContain("/wachi");
@@ -161,14 +161,14 @@ describe("separation from review workflows", () => {
 });
 
 describe("caller template and dogfood enrollment", () => {
-  test("templates/wachiman-pr-template-caller.yml is read-only by default and calls pr-template.yml@v1", () => {
+  test("templates/wachiman-pr-template-caller.yml is read-only by default and calls pr-template.yml@v2", () => {
     const text = read("templates/wachiman-pr-template-caller.yml");
     const doc = parse("templates/wachiman-pr-template-caller.yml");
     const pr = doc.on?.pull_request as { types?: string[] };
     expect(pr?.types).toEqual(expect.arrayContaining(["opened", "edited", "synchronize", "ready_for_review"]));
     expect(doc.on?.issue_comment).toBeUndefined();
     expect(doc.permissions).toEqual({ contents: "read", "pull-requests": "read" });
-    expect(doc.jobs["pr-template"]?.uses).toBe("niway-dev/wachiman/.github/workflows/pr-template.yml@v1");
+    expect(doc.jobs["pr-template"]?.uses).toBe("niway-dev/wachiman/.github/workflows/pr-template.yml@v2");
     expect(text).toContain("pull-requests: write");
     expect(text).toContain("auto_format: true");
     expect(text).toContain("/format-pr");

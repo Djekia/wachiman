@@ -1,5 +1,5 @@
-import { describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { afterAll, describe, expect, test } from "bun:test";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -1055,5 +1055,211 @@ printf '{"is_error":false,"subtype":"success","result":"%s"}' "$(printf 'ARGS=%s
         delete process.env.ANTHROPIC_API_KEY;
       }
     });
+  });
+});
+
+describe("Claude closing message", () => {
+  const request = {
+    cwd: process.cwd(),
+    addDirs: [],
+    allowedTools: ["read" as const],
+    maxBudgetUsd: 0.5,
+    maxTurns: 1,
+    systemPrompt: "static instructions",
+    sharedPrefix: "shared",
+    taskSuffix: "read the file",
+    promptViaStdin: true,
+    outputSchema: { type: "object", required: ["values"], properties: { values: { type: "array", items: { type: "number" } } } },
+  };
+  // See docs/providers/claude-code.md#when-the-turn-cap-stops-a-call.
+  const cap = {
+    type: "result",
+    is_error: true,
+    subtype: "error_max_turns",
+    num_turns: 2,
+    total_cost_usd: 0.0037775,
+    duration_ms: 10,
+    usage: { input_tokens: 2, output_tokens: 70, cache_creation_input_tokens: 657, cache_read_input_tokens: 3115 },
+  };
+  const answer = {
+    type: "result",
+    is_error: false,
+    subtype: "success",
+    num_turns: 2,
+    total_cost_usd: 0.0053887,
+    duration_ms: 14,
+    usage: { input_tokens: 2, output_tokens: 53, cache_creation_input_tokens: 175, cache_read_input_tokens: 3772 },
+    structured_output: { values: [7] },
+  };
+  const bad = { ...answer, structured_output: { values: ["bad"] } };
+  const tool = (id: string, name = "Read") => ({ type: "assistant", message: { id, content: [{ type: "tool_use", name }] } });
+  const stubDirs: string[] = [];
+  afterAll(() => {
+    for (const dir of stubDirs) rmSync(dir, { recursive: true, force: true });
+  });
+  function stub(...replies: (object[] | string)[]) {
+    const dir = mkdtempSync(join(tmpdir(), "claude-stream-stub-"));
+    stubDirs.push(dir);
+    const binary = join(dir, "claude");
+    writeFileSync(
+      binary,
+      `#!${process.execPath}
+import { appendFileSync, writeFileSync } from "node:fs";
+const dir=${JSON.stringify(dir)};
+const replies=[${replies.map((reply) => (typeof reply === "string" ? `() => { ${reply} }` : JSON.stringify(reply))).join(",")}];
+appendFileSync(dir+"/invocations","x");
+writeFileSync(dir+"/args",JSON.stringify(process.argv.slice(2)));
+let n=0;
+for await (const line of console) {
+  if (!line) continue;
+  appendFileSync(dir+"/inputs",line+"\\n");
+  const reply=replies[n++];
+  if (typeof reply === "function") { reply(); continue; }
+  if (!reply) process.exit(4);
+  for (const event of reply) console.log(JSON.stringify(event));
+}
+writeFileSync(dir+"/eof","yes");
+`,
+      { mode: 0o755 },
+    );
+    const provider = new ClaudeCodeProvider({ model: "m", effort: "low", requireApiKey: false, binary, auth: "subscription" });
+    const read = (name: string) => readFileSync(join(dir, name), "utf8").trim();
+    const args = (): string[] => JSON.parse(read("args"));
+    const inputs = () =>
+      read("inputs")
+        .split("\n")
+        .map((line) => JSON.parse(line));
+    function ended(count: number) {
+      expect(read("invocations")).toBe("x");
+      expect(read("eof")).toBe("yes");
+      expect(inputs()).toHaveLength(count);
+    }
+    return { provider, read, args, inputs, ended, binary };
+  }
+
+  test("closes in one ephemeral process and counts the cumulative cost once", async () => {
+    const s = stub([tool("read"), cap], [tool("answer", "StructuredOutput"), answer]);
+    const result = await s.provider.run(request);
+    expect(result).toMatchObject({
+      terminalReason: "success",
+      isError: false,
+      structuredOutput: answer.structured_output,
+      costUsd: 0.0053887,
+      costKnown: true,
+      turns: 4,
+      durationMs: 24,
+      usage: { input: 4, output: 123, cacheRead: 6887, cacheWrite: 832 },
+    });
+    s.ended(2);
+    const args = s.args();
+    for (const flag of ["--no-session-persistence", "--verbose", "--restricted", "--strict-mcp-config"]) expect(args).toContain(flag);
+    for (const flag of ["--session-id", "--resume"]) expect(args).not.toContain(flag);
+    for (const [flag, value] of Object.entries({
+      "--input-format": "stream-json",
+      "--output-format": "stream-json",
+      "--model": "m",
+      "--effort": "low",
+      "--tools": "Read",
+      "--max-turns": "1",
+      "--max-budget-usd": "0.5",
+      "--system-prompt": request.systemPrompt,
+      "--json-schema": JSON.stringify(request.outputSchema),
+    }))
+      expect(args[args.indexOf(flag) + 1]).toBe(value);
+    expect(s.inputs()[0]).toEqual({
+      type: "user",
+      message: { role: "user", content: assembleSplitUserPrompt(request, request.cwd, [], { shell: false }) },
+    });
+    expect(s.inputs()[1].message.content).toStartWith("Your reading time is over:");
+  });
+
+  test("invalid closing output gets one correction, then a valid answer or the original turns failure", async () => {
+    for (const success of [true, false]) {
+      const s = stub([cap], [bad], [{ ...(success ? answer : bad), total_cost_usd: 0.03 }]);
+      const result = await s.provider.run(request);
+      expect(result).toMatchObject({ terminalReason: success ? "success" : "turns", turns: 6, costUsd: 0.03, isError: !success });
+      expect(result.structuredOutput).toEqual(success ? answer.structured_output : undefined);
+      expect(s.inputs()[2].message.content).toContain("Your last reply was not accepted");
+      s.ended(3);
+    }
+  });
+
+  test("success, refusal, budget, unknown spend and too little time or money close stdin immediately", async () => {
+    for (const [first, reason] of [
+      [answer, "success"],
+      [{ ...cap, subtype: "error_during_execution" }, "error"],
+      [{ ...cap, subtype: "error_max_budget_usd" }, "budget"],
+      [{ ...cap, total_cost_usd: undefined }, "turns"],
+      [{ ...cap, total_cost_usd: 0.46 }, "turns"],
+    ] as const) {
+      const s = stub([first]);
+      expect((await s.provider.run(request)).terminalReason).toBe(reason);
+      s.ended(1);
+    }
+    const s = stub([cap]);
+    expect((await s.provider.run({ ...request, timeoutMs: 20_001 })).terminalReason).toBe("turns");
+    s.ended(1);
+    const limited = stub([cap], [{ ...bad, total_cost_usd: 0.46 }]);
+    expect((await limited.provider.run(request)).terminalReason).toBe("turns");
+    limited.ended(2);
+  });
+
+  test("both CI modes keep their original persistence settings and close after one answer", async () => {
+    for (const auth of ["api-key", "oauth-token"] as const) {
+      const s = stub([answer]);
+      const provider = new ClaudeCodeProvider({ model: "m", auth, requireApiKey: false, binary: s.binary });
+      const result = await provider.run(request);
+      expect(result).toMatchObject({
+        terminalReason: "success",
+        costUsd: answer.total_cost_usd,
+        structuredOutput: answer.structured_output,
+      });
+      expect(s.args()).not.toContain("--no-session-persistence");
+      s.ended(1);
+    }
+  });
+
+  test("a refusal keeps the API error text and stderr", async () => {
+    const s = stub(
+      `console.error("wrapper noise"); console.log(JSON.stringify(${JSON.stringify({ ...cap, subtype: "success", result: "usage limit reached" })}))`,
+    );
+    expect(await s.provider.run(request)).toMatchObject({ terminalReason: "error", errorText: "usage limit reached\nwrapper noise" });
+    s.ended(1);
+  });
+
+  test("a missing closing result makes spend unknown, and a refusal or budget ends closing", async () => {
+    const failed = stub([cap], "process.exit(1)");
+    expect(await failed.provider.run(request)).toMatchObject({ terminalReason: "turns", costKnown: false, turns: 2 });
+    for (const subtype of ["error_during_execution", "error_max_budget_usd"]) {
+      const s = stub([cap], [{ ...cap, subtype, total_cost_usd: 0.02 }]);
+      expect(await s.provider.run(request)).toMatchObject({ terminalReason: "turns", turns: 4, costUsd: 0.02 });
+      s.ended(2);
+    }
+  });
+
+  test("parallel reads count once, StructuredOutput never counts, and a second reading turn stops the process", async () => {
+    const s = stub([cap], [tool("one"), tool("one", "Glob"), tool("answer", "StructuredOutput"), answer]);
+    expect((await s.provider.run(request)).terminalReason).toBe("success");
+    s.ended(2);
+    const over = stub([cap], [tool("one"), tool("two", "Grep"), answer]);
+    expect(await over.provider.run(request)).toMatchObject({ terminalReason: "turns", costKnown: false, isError: true });
+  });
+
+  test("a stream over 64 MiB retains only its result, even across chunk boundaries", async () => {
+    const s =
+      stub(`const line=JSON.stringify({type:"user",message:{content:"x".repeat(128*1024)}});for(let i=0;i<514;i++) console.log(line);
+    process.stdout.write('{"ty');console.log('pe":"result","subtype":"success","is_error":false,"result":"ok"}');`);
+    const result = await s.provider.run(request);
+    expect(result.text).toBe("ok");
+    expect(JSON.stringify(result.raw).length).toBeLessThan(150);
+    s.ended(1);
+  }, 15000);
+
+  test("a stream needs a result and an interruption still stops the review", async () => {
+    const missing = stub('console.log(JSON.stringify({type:"assistant",message:{content:[]}}));process.exit(1)');
+    await expect(missing.provider.run(request)).rejects.toThrow("claude did not run");
+    for (const s of [stub('process.kill(process.pid,"SIGINT")'), stub([cap], 'process.kill(process.pid,"SIGTERM")')]) {
+      await expect(s.provider.run(request)).rejects.toThrow(InterruptedError);
+    }
   });
 });

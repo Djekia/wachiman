@@ -4,7 +4,7 @@
 its settings file is `src/providers/claude-code.settings.json`. It runs `claude -p` once per batch.
 
 Requirements: the `claude` binary on the `PATH` (the reusable workflow and the copy template pin
-version 2.1.304), and `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` in the environment. A dry run
+version 2.1.358), and `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` in the environment. A dry run
 (`WACHIMAN_DRY_RUN=1`) does not require either and uses whatever login the machine has.
 `preflight()` runs before any call is paid for and fails if the binary does not answer
 `--version`, the settings file is missing, or neither variable is set and it is not a dry run.
@@ -29,19 +29,19 @@ in the caller file. When it is set, the manifest is not used:
 
 ```yaml
     with:
-      claude_code_version: 2.1.304
-      claude_code_sha256: ea0f135784631619a7a409d07322ecec964f9cc4fd377508ed1ba3f141f27912 # linux-x64
+      claude_code_version: 2.1.358
+      claude_code_sha256: b4867406bbf4053e627d466a46dde08b509962e4f0cd240deefc08ed440617d5 # linux-x64
 ```
 
 The hash is for one platform; GitHub's `ubuntu-latest` runners are `linux-x64`, and an arm64
 runner set through `runs_on` is `linux-arm64`. When the version
 moves, the hash must move with it: download the binary once, run `sha256sum claude`, and compare
-it with the manifest before committing the new value. Known values for 2.1.304:
+it with the manifest before committing the new value. Known values for 2.1.358:
 
 | Platform | SHA-256 |
 | --- | --- |
-| `linux-x64` | `ea0f135784631619a7a409d07322ecec964f9cc4fd377508ed1ba3f141f27912` |
-| `linux-arm64` | `c487117526509ab6d2ee6013e14f181faf68d6d6afe6bb0d4b2b4a9feca5ecb3` |
+| `linux-x64` | `b4867406bbf4053e627d466a46dde08b509962e4f0cd240deefc08ed440617d5` |
+| `linux-arm64` | `8e28298e689f84b8fbe66f09ecf9acade601a50383a2bf4631bb33dd1c21c401` |
 
 The copy template runs the same script from the copied `src/` folder; set `CLAUDE_CODE_SHA256`
 on its install step to pin the hash. The script installs only the binary; it does not run
@@ -53,10 +53,10 @@ on its install step to pin the hash. The script installs only the binary; it doe
 | --- | --- |
 | Tools `read`, `glob`, `grep` | `--tools Read,Glob,Grep` and `--allowedTools Read,Glob,Grep` |
 | A spend cap | `--max-budget-usd <n>` |
-| A turn cap | `--max-turns <WACHIMAN_MAX_TURNS>` (default 40). Hidden from `claude --help` but accepted; a call that reaches it exits with `subtype: "error_max_turns"` and no answer, which the adapter reports as `turns` |
-| A wall-clock limit | Not a flag: the adapter ends the process with `SIGKILL` after `WACHIMAN_CALL_TIMEOUT_S` (default 900) and reports `timeout`. The call is synchronous, so a grace period with `SIGTERM` first is not possible, and `claude -p` prints its result only when it ends |
+| A turn cap | `--max-turns <WACHIMAN_MAX_TURNS>` (default 40, or 80 with the [one-reader default](../features/patrol.md#one-reader)). A structured call that reaches it can [still return an answer](#when-the-turn-cap-stops-a-call) |
+| A wall-clock limit | The adapter ends the process with `SIGKILL` after `WACHIMAN_CALL_TIMEOUT_S` (default 900). This includes any closing messages |
 | The head and extra directories | `--add-dir <head>` and `--add-dir <dir>` for each; the process itself starts in an empty scratch directory (see "Start outside the head") |
-| An output schema | `--output-format json --json-schema <schema>` |
+| An output schema | `--json-schema <schema>` with `--input-format stream-json --output-format stream-json --verbose` for turn-capped requests. Other calls use `--output-format json` |
 | The prompt via stdin | The prompt, preceded by the absolute paths of the head and the scratch files, on stdin, never as an argument (a large diff would exceed Linux's 128 KB limit) |
 | The model | `--model <WACHIMAN_MODEL>` |
 | The reasoning effort | `--effort <WACHIMAN_EFFORT>` (default `high`, always passed; Claude Code's own default changed in 2.1.94; new in v1.4.0) |
@@ -65,6 +65,31 @@ Always added by the adapter, whatever the engine asks: `--restricted`, `--strict
 `--settings <claude-code.settings.json>` and `--disallowedTools
 Bash,Read(//proc/**),Grep(//proc/**),Glob(//proc/**)`. The settings file denies the same set.
 
+
+## When the turn cap stops a call
+
+For a structured call with a turn cap, Wachiman sends the original prompt as one user message
+and keeps stdin open until Claude reports a result. A result other than `error_max_turns` ends
+the call as usual. At the turn cap, Wachiman asks the same process for the answer from what it
+has read. It can send one more closing message if the first answer is missing or invalid. Only
+a closing answer that passes the schema check replaces the original `turns` result.
+
+The process keeps its original model, effort, tools, system prompt, schema and limits. Each
+closing message needs more than 20 seconds and at least $0.05 of known budget left. Claude
+applies its turn cap separately to each message, so Wachiman also stops a closing message on
+its second assistant turn that requests reading tools. Parallel reads with one message ID count
+once. The `StructuredOutput` tool submits the answer and consumes no reading turn.
+
+The adapter processes one line at a time, discards tool content and keeps the results for
+accounting. It adds `usage` and `num_turns` across messages and uses the latest cumulative
+`total_cost_usd` once. If the process dies during closing, the cost is unknown and the engine
+counts the cap. Closing needs no transcript. Local calls keep `--no-session-persistence`.
+
+**Live checks on Linux with Sonnet 5.5.** Both Claude Code 2.1.304 (the CI pin at the time) and 2.1.336
+returned a value from a synthetic file after a one-turn cap on a subscription. The adapter run
+on 2.1.336 reported $0.0078511, equal to Claude's final total, and left no session file or scratch
+project in the profile. In a separate 2.1.336 run, the third message hit the process's $0.012
+soft cap at $0.0121428 cumulative spend. The live checks did not use CI credentials.
 
 ## The CI subscription token (`oauth-token` mode)
 
@@ -90,7 +115,7 @@ the `wachiman-cost` line (`auth: "oauth-token"`) say it is an estimate.
 
 ## The prompt cache
 
-The settings file sets `"promptCacheTtl": "5m"` (Claude Code 2.1.242 and later; the pinned 2.1.304
+The settings file sets `"promptCacheTtl": "5m"` (Claude Code 2.1.242 and later; the pinned 2.1.358
 reads it), so every mode writes the prompt cache for 5 minutes. Unset, Claude Code writes it for
 1 hour on a Claude subscription and for 5 minutes on an API key
 ([prompt caching](https://code.claude.com/docs/en/prompt-caching.md)). A 1-hour write is priced
@@ -249,6 +274,8 @@ Verified:
 - A live run of the batched engine (one batch, four files, four turns, about $0.07) reviewed every
   file and posted normally.
 
+- A $0 local mock-API run of `test/provider-isolation.test.ts` on Linux x64 against the pinned Claude Code
+  2.1.358 (11/11 pass, SHA-256 equal to the manifest's) covers the instruction files and the `/proc` denial.
 - A $0 local mock-API run of `test/provider-isolation.test.ts` on Linux against Claude Code 2.1.336
   (11/11 pass) verified that `Read("/proc/self/environ")` is denied in both the legacy and split-request
   paths, and no `ANTHROPIC_API_KEY` value reaches any request.
@@ -258,11 +285,9 @@ Not verified:
 - That the binary installed by `src/install-claude-code.sh` runs a full review on a hosted runner.
   The download, hash check and mismatch failure were tested in a shell; the first run of the
   workflow after this change is the real test.
-- That `/proc` reads are denied on the pinned 2.1.304 binary specifically (verified on Linux against
-  2.1.336 above; the `/proc` deny rules stay in settings alongside `--restricted` because they cost nothing).
-- Claude Code versions other than 2.1.304 (checked), 2.1.314 (a one-off `--restricted` probe only), and
-  2.1.336 (checked with `test/provider-isolation.test.ts`) against the harness below. `--bare` and
-  `--safe-mode` were not evaluated and are not applied: the harness showed they are not needed.
+- Claude Code versions other than 2.1.304, 2.1.336 and 2.1.358 (checked with `test/provider-isolation.test.ts`)
+  and 2.1.314 (a one-off `--restricted` probe only). 2.1.358 was checked on Linux x64 only, not on arm64 or
+  macOS. `--bare` and `--safe-mode` were not evaluated and are not applied: the harness showed they are not needed.
 - The hardening flags against a hostile branch. Stage 2 of the plan is to test them with hostile
   fixtures; until then none of this is a guarantee against a malicious branch.
 

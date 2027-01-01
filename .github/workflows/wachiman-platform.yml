@@ -52,7 +52,7 @@ on:
   workflow_call:
     inputs:
       operator:
-        description: GitHub login allowed to start on-demand runs by comment
+        description: GitHub login, or a comma-separated list of logins with no spaces (alice or alice,bob), allowed to start on-demand runs by comment
         type: string
         required: true
       mention:
@@ -98,9 +98,9 @@ on:
         type: number
         default: 0.25
       batch_budget_usd:
-        description: Safety fuse, in USD, for one batch (a light docs or test batch costs far less than a code batch; the estimate separates the two)
+        description: Safety fuse, in USD, for one batch (a light docs or test batch costs far less than a code batch; the estimate separates the two). 0 (the default) means not set here, so the engine picks it (1.5, or 5 when Claude Opus or Sonnet 5.6 reviews with the five questions)
         type: number
-        default: 1.5
+        default: 0
       answer_budget_usd:
         description: Most one on-demand question may spend, in USD
         type: number
@@ -121,15 +121,15 @@ on:
         type: number
         default: 3
       batch_lines:
-        description: Changed lines per batch
+        description: Changed lines per batch. 0 (the default) means not set here, so the engine picks it (1000, or 5000 when Claude Opus or Sonnet 5.6 reviews with the five questions)
         type: number
-        default: 1000
+        default: 0
       batch_chars:
-        description: Diff characters per batch
+        description: Diff characters per batch. 0 (the default) means not set here, so the engine picks it (140000, or 400000 when Claude Opus or Sonnet 5.6 reviews with the five questions)
         type: number
-        default: 140000
+        default: 0
       model:
-        description: Model the agent uses. Empty (the default) means not set here, so `model` in .wachiman.yml at the pull request's base commit applies, else claude-sonnet-5-5. A value set here always wins
+        description: Model the agent uses. Empty (the default) means not set here, so `model` in .wachiman.yml at the pull request's base commit applies, else claude-opus-5-6. A value set here always wins
         type: string
         default: ""
       effort:
@@ -165,9 +165,9 @@ on:
         type: string
         default: ""
       max_turns:
-        description: Most agent turns one call may take (Claude Code --max-turns); a call that reaches it is reported, and its files are retried once
+        description: Most agent turns one call may take (Claude Code --max-turns); a call that reaches it is reported, and its files are retried once. 0 (the default) means not set here, so the engine picks it (40, or 80 when Claude Opus or Sonnet 5.6 reviews with the five questions)
         type: number
-        default: 40
+        default: 0
       call_timeout_s:
         description: Wall-clock seconds one call may run before it is killed; keep it well under the 30 minute job limit
         type: number
@@ -185,7 +185,7 @@ on:
       claude_code_version:
         description: Pinned Claude Code version
         type: string
-        default: 2.1.304
+        default: 2.1.358
       claude_code_sha256:
         description: >-
           Optional SHA-256 of the Claude Code binary for the runner's platform (linux-x64 on
@@ -351,12 +351,18 @@ jobs:
         env:
           OPERATOR: ${{ inputs.operator }}
         run: |
-          op="${OPERATOR//[[:space:]]/}"
-          lower="${op,,}"
-          if [ -z "$op" ] || [[ "$lower" == edit* ]] || [ "$lower" = "your-github-login" ]; then
-            echo "::error title=operator is not set::The workflow input 'operator' is empty or still a template placeholder ('$op'). Set it to your GitHub login in the caller workflow. A placeholder can be registered by anyone and would make them the operator."
+          if [[ "$OPERATOR" == *$'\n'* ]] || ! [[ "$OPERATOR" =~ ^[A-Za-z0-9_-]+(,[A-Za-z0-9_-]+)*$ ]]; then
+            echo "::error title=operator is not set::The workflow input 'operator' must be one GitHub login or a comma-separated list of logins with no spaces (for example alice or alice,bob), not empty or a template placeholder ('$OPERATOR'). Set it to your GitHub login in the caller workflow."
             exit 1
           fi
+          IFS=',' read -r -a ops <<< "$OPERATOR"
+          for op in "${ops[@]}"; do
+            lower="${op,,}"
+            if [[ "$lower" == edit* ]] || [ "$lower" = "your-github-login" ]; then
+              echo "::error title=operator is not set::The workflow input 'operator' is still a template placeholder ('$op'). Set it to your GitHub login in the caller workflow. A placeholder can be registered by anyone and would make them the operator."
+              exit 1
+            fi
+          done
 
       - name: Skip branches that are not reviewed
         id: gate
@@ -582,17 +588,17 @@ jobs:
           WACHIMAN_APPROVE_MAX_USD: ${{ inputs.approve_max_usd }}
           WACHIMAN_AUTO_BUDGET_USD: ${{ inputs.auto_budget_usd }}
           WACHIMAN_MAX_DAILY_RUNS: ${{ inputs.max_daily_runs }}
-          WACHIMAN_BATCH_BUDGET_USD: ${{ inputs.batch_budget_usd }}
+          WACHIMAN_BATCH_BUDGET_USD: ${{ inputs.batch_budget_usd != 0 && inputs.batch_budget_usd || '' }}
           WACHIMAN_ANSWER_BUDGET_USD: ${{ inputs.answer_budget_usd }}
-          WACHIMAN_BATCH_LINES: ${{ inputs.batch_lines }}
-          WACHIMAN_BATCH_CHARS: ${{ inputs.batch_chars }}
+          WACHIMAN_BATCH_LINES: ${{ inputs.batch_lines != 0 && inputs.batch_lines || '' }}
+          WACHIMAN_BATCH_CHARS: ${{ inputs.batch_chars != 0 && inputs.batch_chars || '' }}
           WACHIMAN_MODEL: ${{ inputs.model }}
           WACHIMAN_EFFORT: ${{ inputs.effort }}
           WACHIMAN_MODE: ${{ inputs.mode }}
           WACHIMAN_VERIFY: ${{ inputs.verify }}
           WACHIMAN_VERIFY_BUDGET_USD: ${{ inputs.verify_budget_usd }}
           WACHIMAN_VERIFIER_MODEL: ${{ inputs.verifier_model }}
-          WACHIMAN_MAX_TURNS: ${{ inputs.max_turns }}
+          WACHIMAN_MAX_TURNS: ${{ inputs.max_turns != 0 && inputs.max_turns || '' }}
           WACHIMAN_CALL_TIMEOUT_S: ${{ inputs.call_timeout_s }}
           WACHIMAN_ON_PROVIDER_UNAVAILABLE: ${{ inputs.on_provider_unavailable }}
           WACHIMAN_PROVIDER: ${{ inputs.provider }}
@@ -627,11 +633,11 @@ jobs:
     if: |
       github.event_name == 'pull_request_review_comment' &&
       github.event.comment.user.type != 'Bot' &&
-      ((github.event.comment.user.login == inputs.operator && github.event.comment.in_reply_to_id) ||
+      ((contains(format(',{0},', inputs.operator), format(',{0},', github.event.comment.user.login)) && github.event.comment.in_reply_to_id) ||
        ((startsWith(github.event.comment.body, inputs.mention) ||
          startsWith(github.event.comment.body, '/wachi') ||
          startsWith(github.event.comment.body, '@claude')) &&
-        (github.event.comment.user.login == inputs.operator ||
+        (contains(format(',{0},', inputs.operator), format(',{0},', github.event.comment.user.login)) ||
          (inputs.askers == 'write' &&
           contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association))))) &&
       github.event.pull_request.head.repo.full_name == github.repository
@@ -655,12 +661,18 @@ jobs:
         env:
           OPERATOR: ${{ inputs.operator }}
         run: |
-          op="${OPERATOR//[[:space:]]/}"
-          lower="${op,,}"
-          if [ -z "$op" ] || [[ "$lower" == edit* ]] || [ "$lower" = "your-github-login" ]; then
-            echo "::error title=operator is not set::The workflow input 'operator' is empty or still a template placeholder ('$op'). Set it to your GitHub login in the caller workflow. A placeholder can be registered by anyone and would make them the operator."
+          if [[ "$OPERATOR" == *$'\n'* ]] || ! [[ "$OPERATOR" =~ ^[A-Za-z0-9_-]+(,[A-Za-z0-9_-]+)*$ ]]; then
+            echo "::error title=operator is not set::The workflow input 'operator' must be one GitHub login or a comma-separated list of logins with no spaces (for example alice or alice,bob), not empty or a template placeholder ('$OPERATOR'). Set it to your GitHub login in the caller workflow."
             exit 1
           fi
+          IFS=',' read -r -a ops <<< "$OPERATOR"
+          for op in "${ops[@]}"; do
+            lower="${op,,}"
+            if [[ "$lower" == edit* ]] || [ "$lower" = "your-github-login" ]; then
+              echo "::error title=operator is not set::The workflow input 'operator' is still a template placeholder ('$op'). Set it to your GitHub login in the caller workflow. A placeholder can be registered by anyone and would make them the operator."
+              exit 1
+            fi
+          done
 
       # The head is data, as in the `review` job: it goes into `head/`.
       - name: Checkout the pull request head
@@ -739,7 +751,7 @@ jobs:
           WACHIMAN_MODEL: ${{ inputs.model }}
           WACHIMAN_EFFORT: ${{ inputs.effort }}
           WACHIMAN_MODE: ${{ inputs.mode }}
-          WACHIMAN_MAX_TURNS: ${{ inputs.max_turns }}
+          WACHIMAN_MAX_TURNS: ${{ inputs.max_turns != 0 && inputs.max_turns || 40 }}
           WACHIMAN_CALL_TIMEOUT_S: ${{ inputs.call_timeout_s }}
           WACHIMAN_ON_PROVIDER_UNAVAILABLE: ${{ inputs.on_provider_unavailable }}
           WACHIMAN_PROVIDER: ${{ inputs.provider }}
@@ -768,7 +780,7 @@ jobs:
     if: |
       github.event_name == 'issue_comment' &&
       github.event.issue.pull_request &&
-      (github.event.comment.user.login == inputs.operator ||
+      (contains(format(',{0},', inputs.operator), format(',{0},', github.event.comment.user.login)) ||
        (github.event.comment.user.type != 'Bot' &&
         inputs.askers == 'write' &&
         contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association) &&
@@ -780,12 +792,12 @@ jobs:
        contains(github.event.comment.body, '@claude'))
     runs-on: ${{ inputs.runs_on }}
     timeout-minutes: 30 # batches run one after another
-    # The operator's runs keep the group they always had and cancel one another. A collaborator's
-    # question gets its own group that never cancels, so it cannot cancel the operator's review of
-    # the same pull request.
+    # An operator's `review` comment keeps the group it always had and cancels the previous operator
+    # review of the same pull request. Operator questions and collaborators' questions get their own
+    # group that never cancels, so a question cannot cancel a review.
     concurrency:
-      group: wachiman-review-on-demand-${{ github.event.issue.number }}${{ github.event.comment.user.login != inputs.operator && '-ask' || '' }}
-      cancel-in-progress: ${{ github.event.comment.user.login == inputs.operator }}
+      group: wachiman-review-on-demand-${{ github.event.issue.number }}${{ !(contains(format(',{0},', inputs.operator), format(',{0},', github.event.comment.user.login)) && contains(github.event.comment.body, 'review')) && '-ask' || '' }}
+      cancel-in-progress: ${{ contains(format(',{0},', inputs.operator), format(',{0},', github.event.comment.user.login)) && contains(github.event.comment.body, 'review') }}
     permissions:
       contents: read
       pull-requests: write
@@ -797,12 +809,18 @@ jobs:
         env:
           OPERATOR: ${{ inputs.operator }}
         run: |
-          op="${OPERATOR//[[:space:]]/}"
-          lower="${op,,}"
-          if [ -z "$op" ] || [[ "$lower" == edit* ]] || [ "$lower" = "your-github-login" ]; then
-            echo "::error title=operator is not set::The workflow input 'operator' is empty or still a template placeholder ('$op'). Set it to your GitHub login in the caller workflow. A placeholder can be registered by anyone and would make them the operator."
+          if [[ "$OPERATOR" == *$'\n'* ]] || ! [[ "$OPERATOR" =~ ^[A-Za-z0-9_-]+(,[A-Za-z0-9_-]+)*$ ]]; then
+            echo "::error title=operator is not set::The workflow input 'operator' must be one GitHub login or a comma-separated list of logins with no spaces (for example alice or alice,bob), not empty or a template placeholder ('$OPERATOR'). Set it to your GitHub login in the caller workflow."
             exit 1
           fi
+          IFS=',' read -r -a ops <<< "$OPERATOR"
+          for op in "${ops[@]}"; do
+            lower="${op,,}"
+            if [[ "$lower" == edit* ]] || [ "$lower" = "your-github-login" ]; then
+              echo "::error title=operator is not set::The workflow input 'operator' is still a template placeholder ('$op'). Set it to your GitHub login in the caller workflow. A placeholder can be registered by anyone and would make them the operator."
+              exit 1
+            fi
+          done
 
       # `issue_comment` carries no head repository, so check it before anything reads the
       # head: on a fork's pull request the job stops instead of running its code with the key.
@@ -921,17 +939,17 @@ jobs:
           WACHIMAN_TRIGGER: comment
           WACHIMAN_BUDGET_USD: ${{ inputs.budget_usd }}
           WACHIMAN_APPROVE_MAX_USD: ${{ inputs.approve_max_usd }}
-          WACHIMAN_BATCH_BUDGET_USD: ${{ inputs.batch_budget_usd }}
+          WACHIMAN_BATCH_BUDGET_USD: ${{ inputs.batch_budget_usd != 0 && inputs.batch_budget_usd || '' }}
           WACHIMAN_ANSWER_BUDGET_USD: ${{ inputs.answer_budget_usd }}
-          WACHIMAN_BATCH_LINES: ${{ inputs.batch_lines }}
-          WACHIMAN_BATCH_CHARS: ${{ inputs.batch_chars }}
+          WACHIMAN_BATCH_LINES: ${{ inputs.batch_lines != 0 && inputs.batch_lines || '' }}
+          WACHIMAN_BATCH_CHARS: ${{ inputs.batch_chars != 0 && inputs.batch_chars || '' }}
           WACHIMAN_MODEL: ${{ inputs.model }}
           WACHIMAN_EFFORT: ${{ inputs.effort }}
           WACHIMAN_MODE: ${{ inputs.mode }}
           WACHIMAN_VERIFY: ${{ inputs.verify }}
           WACHIMAN_VERIFY_BUDGET_USD: ${{ inputs.verify_budget_usd }}
           WACHIMAN_VERIFIER_MODEL: ${{ inputs.verifier_model }}
-          WACHIMAN_MAX_TURNS: ${{ inputs.max_turns }}
+          WACHIMAN_MAX_TURNS: ${{ inputs.max_turns != 0 && inputs.max_turns || '' }}
           WACHIMAN_CALL_TIMEOUT_S: ${{ inputs.call_timeout_s }}
           WACHIMAN_ON_PROVIDER_UNAVAILABLE: ${{ inputs.on_provider_unavailable }}
           WACHIMAN_PROVIDER: ${{ inputs.provider }}

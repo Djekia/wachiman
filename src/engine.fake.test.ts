@@ -177,6 +177,7 @@ describe("the batch loop against a fake provider", () => {
       gh: fakeGh(posted),
       provider,
       config: explicitConfig({
+        WACHIMAN_MODEL: "claude-sonnet-5-5",
         WACHIMAN_BATCH_LINES: "10",
         WACHIMAN_BATCH_BUDGET_USD: "0.5",
         WACHIMAN_BUDGET_USD: "0.8",
@@ -282,7 +283,7 @@ describe("the turn cap and the wall-clock kill", () => {
     const deps: Deps = {
       gh: fakeGh(posted),
       provider,
-      config: explicitConfig({ WACHIMAN_MAX_TURNS: "12", WACHIMAN_CALL_TIMEOUT_S: "60", ...env }),
+      config: explicitConfig({ WACHIMAN_MODEL: "claude-sonnet-5-5", WACHIMAN_MAX_TURNS: "12", WACHIMAN_CALL_TIMEOUT_S: "60", ...env }),
       log: () => {},
       warn: (line) => warnings.push(line),
     };
@@ -1115,13 +1116,13 @@ describe("the on-demand answer reports its cost", () => {
         throw new Error(`unexpected gh call: ${line}`);
       },
       provider,
-      config: explicitConfig({ WACHIMAN_OPERATOR: "boss" }),
+      config: explicitConfig({ WACHIMAN_OPERATOR: "boss,Second" }),
       repoDir: mkdtempSync(join(tmpdir(), "head-")),
       costs,
       log: () => {},
       warn: () => {},
     };
-    await comment(deps, "o/r", 7, "/wachiman why is this here?", "boss");
+    await comment(deps, "o/r", 7, "/wachiman why is this here?", "second");
     expect(posted[0]).toContain("effort high · on-demand · 50 in / 60 out / 7.0k cache read / 800 cache write · $0.07</sub>");
     expect(costs).toMatchObject([{ operation: "on-demand", label: "question", usage, costUsd: 0.07, pr: 7, repo: "o/r" }]);
   });

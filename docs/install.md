@@ -29,8 +29,9 @@ You need:
 - **Permission to add a repository secret and a workflow file.** Creating repository secrets
   usually needs admin access. If your organisation restricts which actions and reusable
   workflows may run, allow `niway-dev/wachiman/.github/workflows/review.yml`.
-- **Your GitHub login**, spelled exactly as on GitHub. It becomes the `operator`: the only person
-  whose comments can start a review on demand.
+- **One or more GitHub logins**, spelled exactly as on GitHub, comma-separated with no spaces
+  (`alice` or `alice,bob`). They become the `operator`: the people whose comments can start a
+  review on demand, reply in threads and approve memory entries.
 - **Pull requests from branches in the same repository.** Fork pull requests are skipped on
   purpose.
 
@@ -63,10 +64,11 @@ when you give `--project-kind`, and asks whether to install the PR description t
 yes). Add `--no-agent-pointer --no-pr-template` to write only the workflow file.
 
 To hold one version instead of following `@v1`, add `--version <tag>` (an exact release tag or a
-full commit SHA).
+full commit SHA). To enroll in a [spend ledger](#optional-enroll-in-a-spend-ledger), add
+`--ledger https://ledger.example.com`.
 
 On a terminal, `wachiman init` asks for whatever the flags leave out: the review mode and your
-operator login. The workflow ref and the workflow file path are not asked: the ref is `@v1` unless you
+operator login (or comma-separated logins; `--operator alice,bob` works too). The workflow ref and the workflow file path are not asked: the ref is `@v1` unless you
 pass `--version <tag>`, and the path is `.github/workflows/wachiman-review.yml` unless you pass `--path`. It previews the file before it
 writes it. `--dry-run` prints the file and writes nothing; `--force` replaces an existing file
 and keeps a `<file>.bak-<timestamp>` copy. It never commits, pushes or opens the pull request. Copying the file by
@@ -97,10 +99,11 @@ hand, as below, works the same.
    the permission ceiling (`permissions:`). The reusable workflow cannot exceed that ceiling.
    `pull-requests: write` is what lets it post the review; only the comment job requests
    `issues: read`. [configuration.md](configuration.md) lists every other input.
-2. **Set the operator.** Replace `operator: EDIT-THIS-github-login` with your GitHub login (`init
-   --operator` does this for you). The jobs fail with an `operator is not set` error while it is
-   empty or still a placeholder (`EDIT…`, `your-github-login`), because anyone could register a
-   placeholder login and become the operator.
+2. **Set the operator.** Replace `operator: EDIT-THIS-github-login` with your GitHub login, or a
+   comma-separated list with no spaces (`alice,bob`) for several operators (`init --operator` does
+   this for you). The jobs fail with an `operator is not set` error while it is empty, contains
+   whitespace, has an empty entry, or still has a placeholder (`EDIT…`, `your-github-login`),
+   because anyone could register a placeholder login and become an operator.
 3. **Add one secret.** The caller passes both names, so create only the one you have, and edit
    nothing (Settings, Secrets and variables, Actions, **Repository secrets**, or the command
    line). An organisation secret shared with the repository also works. An *environment* secret
@@ -176,7 +179,7 @@ workflow runs from the pull request's own branch.
 2. In the repository's **Actions** tab, open the run named after your workflow (`Wachiman review`).
    The job summary starts with a line such as `Engine niway-dev/wachiman@<sha>`. That is the
    exact commit of the engine that ran with your key; it should be the commit your `uses:` ref points to: `v1` points to the latest stable 1.x release,
-   and `v1.26.0` to that release <!-- x-release-please-version -->
+   and `v2.0.0` to that release <!-- x-release-please-version -->
    (see the next section).
 3. The job installs Bun and Claude Code, checks the Claude Code download against a SHA-256, runs
    the review and posts it.
@@ -210,7 +213,7 @@ provider's console ([costs.md](costs.md)).
 
 ## Ask for a review
 
-Only the operator's comments count, unless `askers` allows collaborators to ask (see
+Only an operator's comments count, unless `askers` allows collaborators to ask (see
 [Ask a question](reviews.md#ask-a-question)). Comment on the pull request:
 
 | You write | What happens |
@@ -240,8 +243,8 @@ pull request from then on, including ones opened earlier.
   path: `/wachiman review <path>`, or name a mode (`/wachiman review --mode patrol`), which reviews the whole pull request. Replies in finding threads are not processed in the
   unchanged-head case either (next point).
 - **Your reply in a finding's thread gets an answer, with conditions.** The template lists
-  `pull_request_review_comment`, so your reply (only yours, as `operator`) starts a short job that
-  answers the threads waiting for an answer, once the head has been reviewed. A reply that asks a
+  `pull_request_review_comment`, so an operator's reply (any login listed in `operator`) starts a
+  short job that answers the threads waiting for an answer, once the head has been reviewed. A reply that asks a
   question (it starts with the command word and is not `review`) is answered in that thread. A new
   comment in the review panel (not a reply) that asks a question after the command word is answered
   under itself, with the file and line it was written on. Anyone else's comment starts nothing,
@@ -271,7 +274,7 @@ per release. A breaking change ships as v2, and moving to it means editing the `
 
 The cost is that a new release runs with your credentials before you have read it, and whoever can
 move `v1` runs code with your key. To hold one version instead, pin an exact release tag such as
-`@v1.26.0`, or a full commit SHA. <!-- x-release-please-version -->
+`@v2.0.0`, or a full commit SHA. <!-- x-release-please-version -->
 The rest of this section says what such a pin does and does not guarantee.
 
 **What a ref does.** `@v1`, an exact tag or a SHA each chooses the workflow file and the engine together. The workflow
@@ -288,7 +291,7 @@ release too. With an exact tag or a SHA they change when you change the pin or p
   admin bypass, which the release process needs for the floating alias. Someone with that
   authority could re-point a tag. A full 40-character commit SHA cannot be re-pointed, so it is
   the stronger pin against a moved tag. Read the commit a tag points to with
-  `git ls-remote https://github.com/niway-dev/wachiman refs/tags/v1.26.0`. <!-- x-release-please-version -->
+  `git ls-remote https://github.com/niway-dev/wachiman refs/tags/v2.0.0`. <!-- x-release-please-version -->
   The cost of a SHA is readability: add a trailing comment with the version, as this
   repository's own workflows do, so a person can tell what is pinned.
 - **It does not review the code for you.** A pin selects a release. Reading what it does is
@@ -311,7 +314,8 @@ then stays on the previous release). A repository admin can also move it, which 
 
 - The secret `ANTHROPIC_API_KEY` (or `CLAUDE_CODE_OAUTH_TOKEN`, if you review on a subscription)
   exists in the repository (or the organisation, shared with it), and the caller passes it.
-- The operator login is yours, spelled exactly as on GitHub.
+- Every operator login is a real GitHub login, spelled exactly as on GitHub (comma-separated with
+  no spaces when there is more than one).
 - You are not expecting fork reviews: fork pull requests are skipped on purpose.
 - Everyone who can push to the repository is someone you trust with the key. Read
   [SECURITY.md](../SECURITY.md).
@@ -345,8 +349,16 @@ jobs:
 `vX.Y.Z` is a placeholder: use `v1` to follow every stable 1.x release, or an exact release you
 want to hold. `wachiman-platform.yml` exists only from v1.17.0, so an earlier tag, such as `v1.5.0`,
 has no such file. The release tooling (release-please) keeps the exact pins marked as such in this
-page current, but it does not rewrite the tag in this example or in your caller file, and
-`wachiman init` writes the `review.yml` form only.
+page current, but it does not rewrite the tag in this example or in your caller file.
+
+`wachiman init` writes this form for you:
+
+```sh
+wachiman init --mode github --operator <your-github-login> --ledger https://ledger.example.com
+```
+
+If the caller file already exists, add `--force`; the earlier file is kept as a `.bak` copy, so
+copy your own edits (such as `daily_budget_usd`) back from it.
 
 `ledger_url` must start with `https://`: the job's identity token is sent to it. The token's
 audience is `ledger_url` exactly as you wrote it, minus any trailing slashes, and it must equal the
@@ -380,9 +392,9 @@ rules it is reviewed under. See [review-policy.md](review-policy.md).
 
 ## Optional: settings
 
-Only `operator` is required. Every other input, with its default, type and the environment
-setting it becomes, is in [configuration.md](configuration.md#inputs); that page is the only place
-the inputs are listed. The ones people change first are `mention` (the command word), the budgets
+Only `operator` is required; it takes one GitHub login or a comma-separated list with no spaces.
+Every other input, with its default, type and the environment setting it becomes, is in
+[configuration.md](configuration.md#inputs); that page is the only place the inputs are listed. The ones people change first are `mention` (the command word), the budgets
 (`budget_usd`, `auto_budget_usd`, `batch_budget_usd`, `answer_budget_usd`), `skip_branch_prefixes` and
 `review_on_push`. `askers` (default `operator`) lets collaborators with write access ask questions,
 with `ask_ceiling_usd` (default `3`) as the most their questions may spend on one pull request. The

@@ -1,6 +1,7 @@
 review:
   comments_point_to_docs: true
   lockfile_check: true
+  linguist_exclude: true
   rewritten_assertions: true
   sibling_conventions: true
 ranker: jev

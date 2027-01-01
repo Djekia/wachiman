@@ -3,6 +3,8 @@
  * the merge-base, never from the branch's own copy, and never over an explicit environment value.
  * A fake `claude` records its arguments; no model, no network, no GitHub.
  */
+import { CLAUDE_PROMPT_SHELL } from "../test/support/claude-prompt";
+import { FINDER_CONTRACT } from "./prompt-v2";
 import { afterAll, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -22,6 +24,7 @@ afterAll(() => {
 
 const FILES = ["src/a.ts"];
 const ANSWER = JSON.stringify({
+  type: "result",
   is_error: false,
   subtype: "success",
   num_turns: 1,
@@ -33,6 +36,7 @@ const ANSWER = JSON.stringify({
   },
 });
 const RESULT = JSON.stringify({
+  type: "result",
   is_error: false,
   subtype: "success",
   num_turns: 1,
@@ -51,7 +55,7 @@ function fakeClaude() {
 if [ "$1" = "auth" ]; then echo '{"loggedIn":true,"authMethod":"claude.ai"}'; exit 0; fi
 if [ "$1" = "--version" ]; then echo "9.9.9 (Claude Code)"; exit 0; fi
 printf '%s\\n' "$@" > "${args}"
-cat > "${args}.prompt"
+${CLAUDE_PROMPT_SHELL} > "${args}.prompt"
 if grep -q "Rules for every answer" "${args}.prompt"; then
 cat <<'JSON'
 ${ANSWER}
@@ -69,7 +73,8 @@ JSON
     const at = lines().indexOf(name);
     return at === -1 ? undefined : lines()[at + 1];
   };
-  return { bin, flag, called: () => existsSync(args) };
+  const prompt = () => (existsSync(`${args}.prompt`) ? readFileSync(`${args}.prompt`, "utf8") : "");
+  return { bin, flag, prompt, called: () => existsSync(args) };
 }
 
 /** A branch whose base holds `base` as `.wachiman.yml` (when given) and whose head holds `head` instead. */
@@ -109,11 +114,25 @@ describe("wachiman local reads .wachiman.yml at the merge-base", () => {
     expect(r.stdout).toMatch(/Claude Opus 5\.5 via Claude Code 9\.9\.9 \(from \.wachiman\.yml\) · effort low \(from \.wachiman\.yml\)/);
   });
 
+  test("a base file that picks Opus reviews with the five questions and its raised limits; one that picks Sonnet does not", () => {
+    const opus = local(repoWith({ base: "model: claude-opus-5-5\neffort: low\n" }));
+    expect(opus.code).toBe(0);
+    expect(opus.claude.flag("--model")).toBe("claude-opus-5-5");
+    expect(opus.claude.flag("--max-budget-usd")).toBe("5");
+    expect(opus.claude.prompt()).toContain(FINDER_CONTRACT);
+
+    const sonnet = local(repoWith({ base: "model: claude-sonnet-5-5\neffort: low\n" }));
+    expect(sonnet.code).toBe(0);
+    expect(sonnet.claude.flag("--model")).toBe("claude-sonnet-5-5");
+    expect(sonnet.claude.flag("--max-budget-usd")).toBe("1.5");
+    expect(sonnet.claude.prompt()).not.toContain(FINDER_CONTRACT);
+  });
+
   test("the branch's own edit of the file is ignored: the merge-base's values are used", () => {
     const r = local(repoWith({ base: "effort: low\n", head: "effort: max\nmodel: claude-opus-5-5\n" }));
     expect(r.code).toBe(0);
     expect(r.claude.flag("--effort")).toBe("low");
-    expect(r.claude.flag("--model")).toBe("claude-sonnet-5-5");
+    expect(r.claude.flag("--model")).toBe("claude-opus-5-6");
   });
 
   test("a file that exists only on the branch changes nothing", () => {
@@ -157,14 +176,14 @@ describe("wachiman local reads .wachiman.yml at the merge-base", () => {
     expect(r.stderr).not.toContain("ignored .wachiman.yml");
     expect(r.stderr).not.toContain("settings:");
     expect(r.claude.flag("--effort")).toBe("high");
-    expect(r.claude.flag("--model")).toBe("claude-sonnet-5-5");
+    expect(r.claude.flag("--model")).toBe("claude-opus-5-6");
   });
 
   test("a model the file names that Wachiman does not know is ignored with a warning, and the review runs on the default model", () => {
     const r = local(repoWith({ base: "model: claude-sonet-5-5\neffort: low\n" }));
     expect(r.code).toBe(0);
     expect(r.stderr).toContain('ignored model "claude-sonet-5-5" from .wachiman.yml at the merge-base');
-    expect(r.claude.flag("--model")).toBe("claude-sonnet-5-5");
+    expect(r.claude.flag("--model")).toBe("claude-opus-5-6");
     expect(r.claude.flag("--effort")).toBe("low");
   });
 

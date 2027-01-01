@@ -108,7 +108,7 @@ The default stays one provider on every stage.
 | --- | --- | --- | --- | --- |
 | `WACHIMAN_PROVIDER` | `claude-code` | Environment. The reusable workflows pass their `provider` input through | `codex` selects the Codex adapter and its default model, `gpt-6.1-sol`; `antigravity` selects `agy` and `gemini-4-neon` (local only); `opencode` selects `opencode` and `opencode-go/deepseek-v4.1-flash` (local, or CI with `OPENCODE_AUTH_JSON`/`OPENCODE_API_KEY`); `opencode-free` selects zero-login `opencode` free models defaulting to `opencode/deepseek-v4.1-flash-free` (local only) | Not retired: it is the selector |
 | `WACHIMAN_MODEL` | `claude-sonnet-5-5` (Claude Code), `gpt-6.1-sol` (Codex), `gemini-4-neon` (Antigravity), `opencode-go/deepseek-v4.1-flash` (OpenCode), `opencode/deepseek-v4.1-flash-free` (OpenCode Free) | Environment, then the per-provider default in `DEFAULT_MODELS` | Sets the model the call runs on and the footer names | Not retired |
-| `WACHIMAN_EFFORT` | `high`; `auto` on Antigravity, OpenCode, OpenCode Free and Codex in a local run | Environment. Passed to the CLI, except that the Antigravity, OpenCode, OpenCode Free and Codex adapters clamp it to what the model family accepts (OpenCode and OpenCode Free append a `#variant` suffix; Codex clamps `max` to `xhigh` on Sol/Codex models and keeps `max` on Astra) | Reasoning effort. `auto` (also `effort: auto` in `.wachiman.yml`) picks it from the size and risk of the change in `wachiman local`; see [Antigravity](../providers/antigravity.md#adaptive-effort-effort-auto), [OpenCode](../providers/opencode.md#models-variants-effort-and-cost) and [OpenCode Free](../providers/opencode-free.md) | Not retired |
+| `WACHIMAN_EFFORT` | `high`; `auto` on OpenCode, OpenCode Free and Codex in a local run | Environment. Passed to the CLI, except that the Antigravity, OpenCode, OpenCode Free and Codex adapters clamp it to what the model family accepts (OpenCode and OpenCode Free append a `#variant` suffix; Codex clamps `max` to `xhigh` on Sol/Codex models and keeps `max` on Astra) | Reasoning effort. `auto` (also `effort: auto` in `.wachiman.yml`) picks it from the size and risk of the change in `wachiman local`; see [Antigravity](../providers/antigravity.md#adaptive-effort-effort-auto), [OpenCode](../providers/opencode.md#models-variants-effort-and-cost) and [OpenCode Free](../providers/opencode-free.md) | Not retired |
 | `CLAUDE_CODE_OAUTH_TOKEN` | unset | Claude Code only. Wins over `ANTHROPIC_API_KEY` when set | Bills the call to a subscription token from `claude setup-token` | Not retired |
 | `OPENCODE_AUTH_JSON` | unset | OpenCode CI (`provider: opencode`). Wins over `OPENCODE_API_KEY` when non-empty | Imports an `opencode auth export --standalone opencode` export per call into scratch storage for the subscription (`auth: "oauth-token"`) | Not retired |
 | `OPENCODE_API_KEY` | unset | OpenCode CI when `OPENCODE_AUTH_JSON` is empty, or local `WACHIMAN_OPENCODE_AUTH=api-key` | Bills OpenCode calls to a Console API key with scratch data/state homes (`auth: "api-key"`) | Not retired |
@@ -149,6 +149,15 @@ Codex-only flags (`WACHIMAN_PRICE_PER_MTOK` and the Codex dry run) are in
 
 ## Decisions
 
+- **Resume a capped Codex review in its scratch home.** A [closing message](../providers/codex.md#when-the-command-cap-stops-a-call)
+  can recover what the model already read within the original deadline. *Rejected:* saving the
+  thread in the developer profile, which could retain reviewed code. *Reopen when:* Codex changes
+  session storage, cumulative usage or the sandbox available on resume.
+- **Keep a turn-capped Claude review in one process.** Up to [two closing messages](../providers/claude-code.md#when-the-turn-cap-stops-a-call)
+  can recover an answer from the files already read within the original time and dollar limits.
+  *Rejected:* resuming a saved session, which would write reviewed code to the local profile even
+  on successful calls and could leave it there after a crash. *Reopen when:* Claude changes how
+  the stream handles turn limits or reports spend across messages.
 - **An OpenCode call that reaches its turn cap is asked for its answer, not discarded.** Measured on
   2026-12-25 with DeepSeek V4.1 Flash on three large pull requests: 15 of 29 calls ended at the cap
   with no usable answer, and the 27 labelled bugs in their files were never looked at. The trace

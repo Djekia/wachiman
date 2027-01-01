@@ -45,7 +45,7 @@ sentence says otherwise. If an assumption does not hold for your repository, do 
   `--restricted`, `--strict-mcp-config`, `--tools Read,Glob,Grep` and the adapter's own settings
   file (which denies `Bash` and `/proc` reads; see
   [docs/providers/claude-code.md](docs/providers/claude-code.md)). With the default pinned
-  version (2.1.304) and the tested configurations, that leaves it no shell, starts no MCP server, ignores
+  version (2.1.358) and the tested configurations, that leaves it no shell, starts no MCP server, ignores
   the user, project and local settings of the branch under review, and gives it no GitHub token in
   its environment. **Managed Claude Code settings on the runner still apply**, so a self-hosted
   runner with managed settings is unsupported until it is tested, and the claims stop
@@ -85,17 +85,20 @@ sentence says otherwise. If an assumption does not hold for your repository, do 
   setting, retention). The token "can only make model requests", so a leak does not expose the
   account's sign-in, but it can spend the plan's usage until you revoke it. Wachiman never falls back
   from the token to an API key.
-- **Only trusted people can start a run on demand.** Only the operator's `/wachiman` comment (or its `@claude` alias) starts
-  an on-demand run, and only replies from `OWNER`, `MEMBER` or `COLLABORATOR` reach the agent.
+- **Only trusted people can start a run on demand.** Only an operator's `/wachiman` comment (or its `@claude` alias) starts
+  an on-demand run. `operator` may list several GitHub logins, comma-separated with no spaces
+  (`alice,bob`); each is matched exactly and case-insensitively, and every consumer choosing that
+  list is trusting every listed account. Only replies from `OWNER`, `MEMBER` or `COLLABORATOR`
+  reach the agent.
 
 - **Supply chain, and the maintainer.** The ref a consumer names decides which code runs with
   their key. The default is the floating major tag `@v1`: each stable 1.x release, security fixes
   included, runs with the consumer's key before the consumer has read it, and one account with
   repository admin rights (or one leaked release token) can move `v1` and change what every `@v1`
   consumer runs ([#8](https://github.com/niway-dev/wachiman/issues/8)). To hold one version, pin an
-  exact release tag (`v1.3.0`). A tag ruleset on `v*` is meant to stop exact tags being moved or
-  deleted. That ruleset is a GitHub setting that nothing in this repository's files proves, and
-  [docs/releasing.md](docs/releasing.md) records that a repository admin can bypass it (the release
+  exact release tag (`v1.3.0`). A tag ruleset on `v*` stops exact tags being moved or
+  deleted. It is a GitHub setting, not a file in this repository; it was read as active on 2026-12-27,
+  and a repository admin can bypass it ([docs/releasing.md](docs/releasing.md); the release
   process uses that bypass to move `v1`). So a maintainer with admin rights keeps the ability to move
   an exact tag, and a consumer who pins one trusts this project's maintainer not to. A full commit
   SHA cannot be moved this way; it is the stronger pin, at the cost of a less readable caller file.
@@ -113,6 +116,20 @@ sentence says otherwise. If an assumption does not hold for your repository, do 
   with Claude Code, npm's metadata proves the download matches what was published, not that the
   publisher is trustworthy (see
   [docs/providers/opencode.md](docs/providers/opencode.md#ci-authentication-and-the-reusable-workflow)).
+
+- **Changes to this repository.** Before the test shards, `typecheck`, `usage` and `package` jobs,
+  CI runs `scripts/security-gate.ts`, which rejects hidden characters, letters in code that can pass
+  for ASCII ones, symlinks, submodules, and the triggers `pull_request_target` and `workflow_run`;
+  those jobs do not start if it fails. On a pull request, CI first runs the base commit's copy of the
+  gate against the pull request's tree, read only as data, so a weakened gate cannot pass its own
+  change; that run also rejects any rise in `scripts/ratchet-baseline.json`. The pull request's copy
+  runs after it. The workflow itself is still the pull request's, as are `scripts/ratchet.ts` and the
+  lint settings, so a change to any of them needs a human reader:
+  [`.github/CODEOWNERS`](.github/CODEOWNERS) requests the maintainer's
+  review on them and on the paths that handle credentials, CI and releases. Requiring code-owner
+  review and passing CI checks before a merge is a hosted ruleset on `main`; on 2026-12-27 it was
+  active (1 approving review, code-owner review, and the CI status checks, with a pull-request
+  bypass for repository admins).
 
 This is not a sandbox. Managed Claude Code settings on the runner still apply, and self-hosted
 runners with managed settings are unsupported until tested.
@@ -215,19 +232,19 @@ flags, but the reusable workflow is the preferred install.
 
 ## What is unverified
 
-- That the `v*` tag ruleset exists as described and who can bypass it. It is a hosted setting, not
-  something the repository's files or tests show.
+- That the `v*` tag ruleset stays as it is. On 2026-12-27 it was active (no update, deletion or
+  force-push of a `v*` tag), with a bypass for repository admins. It is a hosted setting, so no file or
+  test here would show a later change.
 - That Bun's `--no-env-file` and `--config=` keep out every runtime file. Only `bunfig.toml`
   `preload` and `.env` are tested (on the pinned Bun, `test/bun-isolation.test.ts`); other files Bun can
   read from a working directory are avoided by never using the head as one, not by a test.
 - The new workflow layout has not been exercised in a full paid run.
 - What TypeSafe does with the code it receives (retention, training): not found in its public documentation on 2026-12-04.
 
-- Whether `/proc` reads are denied on the pinned 2.1.304 binary specifically: the opt-in Linux
-  harness (`test/provider-isolation.test.ts`, `denies Read of /proc on Linux` and the split-request
-  read-boundary test) verified `/proc/self/environ` is denied on Claude Code 2.1.336, not on 2.1.304.
-- That the head's instruction files stay unloaded on a Claude Code version other than 2.1.304
-  (checked), 2.1.314 (a `--restricted` probe only), and 2.1.336 (checked with `test/provider-isolation.test.ts`). The opt-in harness
+- Whether the `/proc` denial and the unloaded instruction files hold on a platform or version other than the
+  ones checked. The opt-in Linux harness (`test/provider-isolation.test.ts`) passed on the pinned 2.1.358
+  (Linux x64 only) and on 2.1.336; the instruction files were also checked on 2.1.304 and, by a `--restricted`
+  probe only, on 2.1.314. The opt-in harness
   `test/provider-isolation.test.ts` re-checks any binary; the child environment must never carry
   `CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD`, which makes `--add-dir` directories load.
 - The hardening flags have been checked to be accepted by the CLI, but they have not been

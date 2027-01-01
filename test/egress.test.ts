@@ -50,6 +50,12 @@ const NOT_A_CALL: { file: string; rules: string[]; reason: string }[] = [
     reason: 'Names the lockfile kind "npm" (package-lock.json); it reads the lockfile text and spawns nothing.',
   },
   {
+    file: "src/second-look-deps.ts",
+    rules: ["package manager"],
+    reason:
+      'Lists "npm", "pnpm", "yarn" as non-dependency package.json engines keys to ignore; it reads diffs/files only and spawns nothing.',
+  },
+  {
     file: "bin/launcher-args.js",
     rules: ["package manager in a script"],
     reason: 'Prints "npm install -g bun" as a hint when Bun is missing; it only runs `bun --version` and Bun itself.',
@@ -69,6 +75,11 @@ const NOT_A_CALL: { file: string; rules: string[]; reason: string }[] = [
     file: "src/context-graph/resolve.ts",
     rules: ["git network verb"],
     reason: 'Lists "push" among the Array members a receiver of unknown type most likely means; it spawns nothing.',
+  },
+  {
+    file: "src/callee-code.ts",
+    rules: ["git network verb"],
+    reason: 'Lists "push" and "clone" among common collection/value helper names skipped during callee lookup; it spawns nothing.',
   },
   {
     file: "scripts/cli-bench.ts",

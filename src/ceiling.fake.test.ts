@@ -272,7 +272,7 @@ describe("review() under the ceiling", () => {
     const deps: Deps = {
       gh,
       provider,
-      config: explicitConfig(opts.env ?? {}),
+      config: explicitConfig({ WACHIMAN_MODEL: "claude-sonnet-5-5", ...opts.env }),
       log: () => {},
       warn: () => {},
       sleep: () => {},
@@ -313,6 +313,7 @@ describe("review() under the ceiling", () => {
         costUsd: 0.1,
         terminalReason: "success",
         repo: "o/r",
+        startedAtMs: expect.any(Number),
         pr: 7,
       },
     ]);
@@ -633,7 +634,7 @@ describe("a run on a Claude subscription token", () => {
     const deps: Deps = {
       gh,
       provider,
-      config: explicitConfig({ WACHIMAN_TRIGGER: "opened", ...opts.env }),
+      config: explicitConfig({ WACHIMAN_MODEL: "claude-sonnet-5-5", WACHIMAN_TRIGGER: "opened", ...opts.env }),
       log: (l) => void logs.push(l),
       warn: () => {},
       sleep: () => {},

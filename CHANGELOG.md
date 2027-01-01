@@ -7,6 +7,93 @@
 > source license. The `LICENSE` file in each release tag says which applies. See the README and
 > [the license rationale](https://github.com/niway-dev/wachiman/blob/main/README.md#why-this-license).
 
+## [2.0.0](https://github.com/niway-dev/wachiman/compare/v2.0.0-beta.6...v2.0.0) (2026-12-31)
+
+
+### Features
+
+* **eval:** add cross-family judge, eval compare, and human verdicts ([#602](https://github.com/niway-dev/wachiman/issues/602)) ([ab8d34e](https://github.com/niway-dev/wachiman/commit/ab8d34e5d576b84822073ccbe10e5d2c4db868bf))
+* **eval:** add eval suite, arms, SQLite store, matrix runner, and CLI ([#601](https://github.com/niway-dev/wachiman/issues/601)) ([2fcf9cb](https://github.com/niway-dev/wachiman/commit/2fcf9cb45eb5bdd2ae54ce134c088fcaf81b2222))
+* **eval:** add eval-mode engine seams, usage attribution, and zero-leak git fixture ([#599](https://github.com/niway-dev/wachiman/issues/599)) ([38dbf14](https://github.com/niway-dev/wachiman/commit/38dbf14b514c876f16791efeddddd4499e9c4eb9))
+* **eval:** add offline local-Git SZZ miner (wachiman eval mine) ([#603](https://github.com/niway-dev/wachiman/issues/603)) ([e0131a6](https://github.com/niway-dev/wachiman/commit/e0131a630a1ced4837295d8765918f4cda40e537))
+* **eval:** add wachiman-eval skill, packaging registration, and feature docs ([#604](https://github.com/niway-dev/wachiman/issues/604)) ([e725420](https://github.com/niway-dev/wachiman/commit/e725420ef48cf983bdd231a02a3aa6724078c92f))
+* exclude files the base commit marks linguist-generated or linguist-vendored, behind review.linguist_exclude ([b634d55](https://github.com/niway-dev/wachiman/commit/b634d554c5d17182ac3e326e1ede0b4a08af1585))
+* exclude files the base commit marks linguist-generated or linguist-vendored, behind review.linguist_exclude ([bbd6fad](https://github.com/niway-dev/wachiman/commit/bbd6fad75d404e3badacb72bf71506fbfb9be884))
+* **review:** ask Sonnet 5.6 the five questions by default ([#608](https://github.com/niway-dev/wachiman/issues/608)) ([d780751](https://github.com/niway-dev/wachiman/commit/d7807515cfab3f2522e8dbb16051c278b2ff432a))
+* **review:** make Claude Opus 5.6 the default model ([#607](https://github.com/niway-dev/wachiman/issues/607)) ([22caf87](https://github.com/niway-dev/wachiman/commit/22caf87393a980b84f838a2786ae7759c23b9f93))
+* support comma-separated multiple operators across engine, init, and reusable workflows ([#609](https://github.com/niway-dev/wachiman/issues/609)) ([fe0bc16](https://github.com/niway-dev/wachiman/commit/fe0bc16be7d751eb220b8b18f952df27fc794aac))
+
+
+### Bug Fixes
+
+* **antigravity:** default to high effort, enforce turn/budget caps, and harden agy settings ([#605](https://github.com/niway-dev/wachiman/issues/605)) ([9fb89fb](https://github.com/niway-dev/wachiman/commit/9fb89fb5f09395c3244bf75a808be7ac7479e8ff))
+* keep linguist-marked files out of the lockfile-only review ([7ba94f8](https://github.com/niway-dev/wachiman/commit/7ba94f8d05c6fae134c89f29630a1331a97081f0))
+
+## [2.0.0-beta.6](https://github.com/niway-dev/wachiman/compare/v2.0.0-beta.5...v2.0.0-beta.6) (2026-12-29)
+
+
+### Features
+
+* **codex:** local parity, multi-provider filtering, and 0.174.0 hardening ([#542](https://github.com/niway-dev/wachiman/issues/542)) ([576ec3f](https://github.com/niway-dev/wachiman/commit/576ec3f78222652830e52b1548888855702b31ed))
+* **codex:** streaming command cap, sign-in refresh lock, and Linux sandbox test ([#544](https://github.com/niway-dev/wachiman/issues/544)) ([a5e39c4](https://github.com/niway-dev/wachiman/commit/a5e39c41e414b909da7b8356cb2e0791a73a7665))
+* **evidence:** name unmatched bridges and channels and add manifest hints behind WACHIMAN_EXP_CONTRACT_HINTS ([#509](https://github.com/niway-dev/wachiman/issues/509)) ([e56f8d2](https://github.com/niway-dev/wachiman/commit/e56f8d2c0ade064d5bf6f144e98f9dccbeb4a39f))
+* grade a pull request on the laptop with wachiman local --confidence ([#221](https://github.com/niway-dev/wachiman/issues/221)) ([8ec0e25](https://github.com/niway-dev/wachiman/commit/8ec0e2578f26c0a703aa02c4ba7c9c4371e082a2))
+* **init:** add --ledger &lt;url&gt; flag to generate wachiman-platform.yml caller ([#593](https://github.com/niway-dev/wachiman/issues/593)) ([04665ca](https://github.com/niway-dev/wachiman/commit/04665ca1ea870697232978703f04a9e20c66399a))
+* **ledger-sync:** narrow local sync to on-demand single linked GitHub repo ([#548](https://github.com/niway-dev/wachiman/issues/548)) ([6177640](https://github.com/niway-dev/wachiman/commit/6177640ffb0e8f0ecb4a37e56f8da74cb515839a))
+* **ledger:** sync finished local runs to the spend ledger ([#546](https://github.com/niway-dev/wachiman/issues/546)) ([66c5a82](https://github.com/niway-dev/wachiman/commit/66c5a825a8a9af024927c221dcb36d327d4efdf4))
+* **local:** route review roles across local providers ([#528](https://github.com/niway-dev/wachiman/issues/528)) ([2dc5143](https://github.com/niway-dev/wachiman/commit/2dc5143db1bb0577b913f02b091d29526a010f33))
+* **local:** store local provider roles and quota fallback in config.json ([#530](https://github.com/niway-dev/wachiman/issues/530)) ([cb247a9](https://github.com/niway-dev/wachiman/commit/cb247a93046dbd70604ecb5f8d54201274f5fe25))
+* **opencode:** add opencode-go/minimax-m4 pricing and variant support ([#549](https://github.com/niway-dev/wachiman/issues/549)) ([ef45966](https://github.com/niway-dev/wachiman/commit/ef459660285a4b8fbd704ec249e76ec0134ebd74))
+* **opencode:** support OpenCode CI authentication and workflow ([#541](https://github.com/niway-dev/wachiman/issues/541)) ([ec727c0](https://github.com/niway-dev/wachiman/commit/ec727c001e26d4265d8d5c2644a3a946fe29e21d))
+* **patrol:** add code-first mode to WACHIMAN_EXP_ONE_READER and record 128-PR finder results ([#575](https://github.com/niway-dev/wachiman/issues/575)) ([9349539](https://github.com/niway-dev/wachiman/commit/934953961cbd9da6d17b232326d24e6d8292fd03))
+* **patrol:** add the one reader and the code around each change, behind switches ([#554](https://github.com/niway-dev/wachiman/issues/554)) ([e04fb86](https://github.com/niway-dev/wachiman/commit/e04fb86bb314c510fe8c443f855d11dfd6f8a387))
+* **patrol:** combine state and pinned dependency source in the second look ([#570](https://github.com/niway-dev/wachiman/issues/570)) ([e7eb3e6](https://github.com/niway-dev/wachiman/commit/e7eb3e640bc9f6ca8ed51804be9ee808e8fd6241))
+* **patrol:** read called function bodies and destructors behind a switch ([#568](https://github.com/niway-dev/wachiman/issues/568)) ([64f1535](https://github.com/niway-dev/wachiman/commit/64f15358278f03a90b9486d251953898bbebe097))
+* **patrol:** trace one value, check mocks and list sibling callers behind WACHIMAN_EXP_CONTRACT_TRACE ([#512](https://github.com/niway-dev/wachiman/issues/512)) ([b74664a](https://github.com/niway-dev/wachiman/commit/b74664adea0a643317a4c8b875541f060659bdf6))
+* **providers:** add explicit local OpenCode API-key opt-in ([#531](https://github.com/niway-dev/wachiman/issues/531)) ([b911683](https://github.com/niway-dev/wachiman/commit/b911683a6f3b540cfd78df3f92040c387570de4d))
+* **providers:** add local OpenCode (OpenCode Go) provider adapter ([#524](https://github.com/niway-dev/wachiman/issues/524)) ([210dafd](https://github.com/niway-dev/wachiman/commit/210dafdee932f9ca9836e8816bcabbecf80b5f6b))
+* **providers:** add local opencode-free adapter for zero-login OpenCode free models ([#551](https://github.com/niway-dev/wachiman/issues/551)) ([4d17d04](https://github.com/niway-dev/wachiman/commit/4d17d04013a07acafa6c56ba567f9ffee8dc35c6))
+* **questions:** ask about trust boundaries and per-item work behind WACHIMAN_EXP_QUESTIONS ([#511](https://github.com/niway-dev/wachiman/issues/511)) ([9fb18c4](https://github.com/niway-dev/wachiman/commit/9fb18c44ed4dad6f9960d856252291241fd7329c))
+* **review:** ask Opus the five questions by default ([#598](https://github.com/niway-dev/wachiman/issues/598)) ([779d40e](https://github.com/niway-dev/wachiman/commit/779d40e6450655a6592e76ed2edf157c3a467d73))
+* **review:** split obligations, Patrol data-path questions, and semantic hunk ledger ([#485](https://github.com/niway-dev/wachiman/issues/485)) ([945859c](https://github.com/niway-dev/wachiman/commit/945859cc0053948f702d7f82183f6e2c62e9165e))
+* **verify:** give the verifier the evidence a promoted question names ([#510](https://github.com/niway-dev/wachiman/issues/510)) ([d142986](https://github.com/niway-dev/wachiman/commit/d142986c3478be1e4c26bb1b7d5a6cf45b9bc221))
+
+
+### Bug Fixes
+
+* **antigravity:** keep good findings from imperfect answers ([#574](https://github.com/niway-dev/wachiman/issues/574)) ([14fdf7e](https://github.com/niway-dev/wachiman/commit/14fdf7e46aa2163ed7539528b23545af3de4b071))
+* **ci:** run security-gate and baseline guard from trusted base commit ([#590](https://github.com/niway-dev/wachiman/issues/590)) ([84ec21a](https://github.com/niway-dev/wachiman/commit/84ec21a6c9eaf2b0d5c7be36666157ce728971e0))
+* **claude-code:** recover the answer when a review reaches its turn limit ([#576](https://github.com/niway-dev/wachiman/issues/576)) ([11f2d1f](https://github.com/niway-dev/wachiman/commit/11f2d1f358aaf84f8f77062bb3eecdd1aa6f1c24))
+* **codex:** keep the answer when a dropped connection recovers ([#572](https://github.com/niway-dev/wachiman/issues/572)) ([3197514](https://github.com/niway-dev/wachiman/commit/31975141df94d2b84785204d6e652e49c5068eb0))
+* **codex:** recover the answer when a review reaches its command limit ([#577](https://github.com/niway-dev/wachiman/issues/577)) ([e5b9861](https://github.com/niway-dev/wachiman/commit/e5b986189f49d0c1c49cb08892079cf72bfdb074))
+* **contributing:** streamline PR template, issue forms and release-directive checks ([#589](https://github.com/niway-dev/wachiman/issues/589)) ([2af16fd](https://github.com/niway-dev/wachiman/commit/2af16fd40cbe8e5b91ecb8ed969288e024e9706e))
+* **engine:** bound long lines and stop after dead provider calls ([#552](https://github.com/niway-dev/wachiman/issues/552)) ([0148971](https://github.com/niway-dev/wachiman/commit/01489716384af1570ce994fda97ccf8e3e1f0830))
+* **engine:** stop skipping nested source folders named build ([#571](https://github.com/niway-dev/wachiman/issues/571)) ([7252fad](https://github.com/niway-dev/wachiman/commit/7252fad20c221c8352094e7fa9a12e1c7dcc85c8))
+* **history:** compare findings per branch and settle them on line evidence ([#565](https://github.com/niway-dev/wachiman/issues/565)) ([d07139f](https://github.com/niway-dev/wachiman/commit/d07139f5cb22a467c3cd632af76dfae7ec58f806))
+* **ledger:** close terminal_reason privacy leak, normalize rank/re-review metadata, and emit start_offset_ms ([#586](https://github.com/niway-dev/wachiman/issues/586)) ([aa24f0d](https://github.com/niway-dev/wachiman/commit/aa24f0d3bba36d1a9adc5a6f2a274d1e6bcab427))
+* **ledger:** partition verifier counts, account for squad error spend, clamp call duration, and pin review to v2.0.0-beta.5 ([#506](https://github.com/niway-dev/wachiman/issues/506)) ([96c535e](https://github.com/niway-dev/wachiman/commit/96c535e924db95f333387d826a652f6b34decc4d))
+* **ledger:** say where to change a reached spend limit, and that it is not the provider's balance ([#558](https://github.com/niway-dev/wachiman/issues/558)) ([dacbd7a](https://github.com/niway-dev/wachiman/commit/dacbd7afa84b08a32dfc04630ecf121559f97697))
+* **lockfile-check:** report a missing manifest root once instead of every package it brings in ([#504](https://github.com/niway-dev/wachiman/issues/504)) ([d38fae4](https://github.com/niway-dev/wachiman/commit/d38fae441b94b198812e6214f9881ea970dcc8dc))
+* **opencode:** a second closing message for an answer that is still invalid, and the closing message on the free adapter ([#557](https://github.com/niway-dev/wachiman/issues/557)) ([1d37340](https://github.com/niway-dev/wachiman/commit/1d37340f917ab695a03216615736a4103eaeed97))
+* **opencode:** ask a call that hit its turn cap for its answer instead of discarding it ([#556](https://github.com/niway-dev/wachiman/issues/556)) ([280bfbd](https://github.com/niway-dev/wachiman/commit/280bfbd885f80c955f9387bec57fbfcaef342584))
+* **opencode:** harden DB isolation, JSON schema extraction, timeouts, and defaults ([#534](https://github.com/niway-dev/wachiman/issues/534)) ([6de64b6](https://github.com/niway-dev/wachiman/commit/6de64b613bb6ace57979c2d34749207104ba9bbe))
+* **opencode:** harden step-final parsing, error isolation, DB seeding, and local parity ([#539](https://github.com/niway-dev/wachiman/issues/539)) ([27d3179](https://github.com/niway-dev/wachiman/commit/27d3179c360839fb0b329b2422fa3a64ba6d1797))
+* **opencode:** report a closing run killed by the time limit as a timeout ([#559](https://github.com/niway-dev/wachiman/issues/559)) ([bc3a099](https://github.com/niway-dev/wachiman/commit/bc3a099c6ecc237be6e9958b471e346c64b67142))
+* **opencode:** resolve hardening review findings and restore CI guards ([#535](https://github.com/niway-dev/wachiman/issues/535)) ([623a4d3](https://github.com/niway-dev/wachiman/commit/623a4d3f3caabb9de9a8975df5ee60dcc7b3bfc6))
+* **providers:** stop at once when the account's quota is spent ([#573](https://github.com/niway-dev/wachiman/issues/573)) ([d94e29f](https://github.com/niway-dev/wachiman/commit/d94e29fd10e11787f9af7ce50752af5703d11c22))
+* **questions:** close round three of the data-path questions review ([#513](https://github.com/niway-dev/wachiman/issues/513)) ([d36adb1](https://github.com/niway-dev/wachiman/commit/d36adb1d9fd9413c4cf78691143959238aba0c60))
+* **questions:** strip logging calls before deciding a read error was handled ([#517](https://github.com/niway-dev/wachiman/issues/517)) ([246b419](https://github.com/niway-dev/wachiman/commit/246b4192536e2f0fa1de26fd119f53eead2bdc86))
+* read the hunk label the prompt shows as a hunk ID ([#501](https://github.com/niway-dev/wachiman/issues/501)) ([0c738d7](https://github.com/niway-dev/wachiman/commit/0c738d7a97acc124dd26f65fa1a8997fdf2976a4))
+* **release:** promote floating major tag only after verify and publish ([#591](https://github.com/niway-dev/wachiman/issues/591)) ([72cc0dc](https://github.com/niway-dev/wachiman/commit/72cc0dcc69c081582f23da0051bc29a9b247f540))
+* **result:** split batch and squad spend in the result and say what a complete review left out ([#507](https://github.com/niway-dev/wachiman/issues/507)) ([2caa4de](https://github.com/niway-dev/wachiman/commit/2caa4de0b70a25d229d7ca5b0de5fd76e31dc490))
+* **review:** guard code-first external doubts and quiet inconclusive consider threads ([#597](https://github.com/niway-dev/wachiman/issues/597)) ([6f534aa](https://github.com/niway-dev/wachiman/commit/6f534aaf4e035968cd9af62eb589a192c98ac924))
+* **review:** show a pure rename as a rename, with a routing check ([#508](https://github.com/niway-dev/wachiman/issues/508)) ([5077153](https://github.com/niway-dev/wachiman/commit/5077153f12053a4e2d651e2b57a0f899b310eeb6))
+* **review:** stop reporting a described change to a test's expectation ([#566](https://github.com/niway-dev/wachiman/issues/566)) ([27d8ee9](https://github.com/niway-dev/wachiman/commit/27d8ee9ff46c77940769c6702bb6b102db9bec80))
+* **security:** close three bypasses in security-gate ([#587](https://github.com/niway-dev/wachiman/issues/587)) ([40d96ab](https://github.com/niway-dev/wachiman/commit/40d96ab67d238a6895ac245110237945c3d82753))
+* **security:** harden PR overrides, command parsing, cli-bench and release tarball ([#585](https://github.com/niway-dev/wachiman/issues/585)) ([9ebc932](https://github.com/niway-dev/wachiman/commit/9ebc93291e96a57caa020bca2b369e636d38d5c3))
+* **tooling:** normalize Windows check paths and stabilize temp cleanup ([#588](https://github.com/niway-dev/wachiman/issues/588)) ([c63ca71](https://github.com/niway-dev/wachiman/commit/c63ca71e2a13e82b96e341a487070e3465e35a00))
+* **verify:** stop dropping the comment findings a repository asked for ([#567](https://github.com/niway-dev/wachiman/issues/567)) ([017a665](https://github.com/niway-dev/wachiman/commit/017a665acf0fd352adf47b7287a708d798971a7d))
+
 ## [2.0.0-beta.5](https://github.com/niway-dev/wachiman/compare/v2.0.0-beta.4...v2.0.0-beta.5) (2026-12-18)
 
 

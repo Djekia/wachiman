@@ -76,14 +76,15 @@ The 1.x line keeps getting fixes on its own branch ([releasing.md](releasing.md#
 
 | Capability | v1 default | v2 default | Turn it off |
 | --- | --- | --- | --- |
-| `patrol` | One review call per batch | Patrol v2: the lean adversarial prompt, a checked hunk ledger, the Context Graph ([patrol's hunk ledger](features/patrol.md)) | `WACHIMAN_EXP_PROMPT=v1` |
+| Model on `claude-code` | Sonnet | `claude-opus-5-6` (needs Claude Code 2.1.354 or later); it costs more per review | `model: claude-sonnet-5-5` |
+| `patrol` | One review call per batch | With an Opus model (the default) or Sonnet 5.6: [one reader asking five questions](features/patrol.md#one-reader), with the Context Graph and no squad. With any other model: the lean adversarial prompt, a checked hunk ledger and the squad | `WACHIMAN_EXP_ONE_READER=0`, or `WACHIMAN_EXP_PROMPT=v1` |
 | Verifier | off | on, on the default verifier model | the `verify: false` input, or `WACHIMAN_VERIFY=0` |
 | Context Graph | off | on | `WACHIMAN_CONTEXT_GRAPH=0` |
 | `memory_proposals` | off | on | the `memory_proposals: false` input, or `WACHIMAN_MEMORY_PROPOSALS=0` |
 | `review.lockfile_check`, `review.rewritten_assertions`, `review.sibling_conventions` | off | on | set the key to `false` in `.wachiman.yml` |
 | `--result-version` | `1` for committed changes | `2` | `--result-version 1` |
 | `wachiman local` on the signed-in Codex | needs `WACHIMAN_EXP_LOCAL_CODEX=1` | works with `WACHIMAN_PROVIDER=codex`; the variable is not needed | |
-| `budget_usd` / `auto_budget_usd` / `batch_budget_usd` | 3 / 6 / 0.75 | 10 / 20 / 1.5 (safety fuses) | set your own |
+| `budget_usd` / `auto_budget_usd` / `batch_budget_usd` | 3 / 6 / 0.75 | 10 / 20 / 1.5, or 5 a call with an Opus model or Sonnet 5.6 (safety fuses) | set your own |
 | `max_daily_runs` | not a setting | 20 automatic runs per repository per UTC day (`0` is unlimited) | the `max_daily_runs: 0` input |
 
 These stay off in v2: `ranker: jev`, `--exec`, `--allow-web-fetch`, `review.comments_point_to_docs`, the
@@ -155,8 +156,8 @@ The [Releases page](https://github.com/niway-dev/wachiman/releases) lists each r
 | Ref | What it is | Consequence |
 | --- | --- | --- |
 | Floating major tag, `@v1` | A tag the maintainer moves to each stable 1.x release. The default and the recommendation ([install.md](install.md)). | Each release, security fixes included, reaches you without a pull request. A release runs with your key before you have read it, and whoever can move the tag changes what runs. A breaking change ships as v2 and needs an edit. |
-| Exact tag, `@v1.26.0` | A release tag. The opt-in to hold one version. | Readable in your file. It changes only when you edit the file. See the limits below. | <!-- x-release-please-version -->
-| Full commit SHA, `@<40 characters>` | A commit. GitHub accepts it. | Does not depend on any tag rule. Unreadable by itself, so keep the version in a trailing comment, such as `# v1.26.0`. | <!-- x-release-please-version -->
+| Exact tag, `@v2.0.0` | A release tag. The opt-in to hold one version. | Readable in your file. It changes only when you edit the file. See the limits below. | <!-- x-release-please-version -->
+| Full commit SHA, `@<40 characters>` | A commit. GitHub accepts it. | Does not depend on any tag rule. Unreadable by itself, so keep the version in a trailing comment, such as `# v2.0.0`. | <!-- x-release-please-version -->
 
 ### What an exact tag guarantees, and what it does not
 

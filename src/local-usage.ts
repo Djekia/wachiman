@@ -1,14 +1,12 @@
 /** How `local`, `loop` and `ask` record a run in the usage log (usage log record, docs/research/2026-12-12-usage-log-record.md, "How a run is recorded"). The only module that loads `src/usage/` (by dynamic import), so GitHub Actions never does (AC9; docs/features/usage-log.md, contract "Actions never loads it"). */
+import { REASON_ALIASES, TERMINAL_REASONS } from "./cost";
 import type { LocalRefs } from "./connectors/local-git";
 import type { CallRecorder, ReviewInput, ReviewResult } from "./engine";
 import type { ProviderAdapter } from "./providers/types";
 import { GIT_BASE_ARGS, gitEnv, spawnGit, type GitResult, type GitRunner } from "./evidence.ts";
 import type { RunEnd, RunStart, UsageStore } from "./usage/types.ts";
 
-export interface UsageContext {
-  command: "loop";
-  round: number;
-}
+export type UsageContext = { command: "loop"; round: number } | { command: "eval"; repoDir?: string };
 
 // Usage log record, "How a run is recorded", step 1.
 const STORE = "./usage/store.ts";
@@ -74,8 +72,10 @@ export function prefetchedGit(repoDir: string): Promise<GitRunner> {
   });
 }
 
-const TERMINAL_REASONS = ["success", "budget", "turns", "timeout", "error", "no result"];
-const knownReason = (reason: string) => (TERMINAL_REASONS.includes(reason) ? reason : "error");
+const knownReason = (reason: string) => {
+  const known = Object.hasOwn(REASON_ALIASES, reason) ? REASON_ALIASES[reason]! : reason;
+  return (TERMINAL_REASONS as readonly string[]).includes(known) ? known : "error";
+};
 
 export interface UsageRun {
   begin(start: RunStart): CallRecorder | undefined;
@@ -193,7 +193,7 @@ export function runStartOf(p: {
     provider: p.provider.name,
     model: p.config.model,
     ...(p.config.effort ? { effort: p.config.effort } : {}),
-    credential: p.provider.auth ?? "unknown",
+    credential: p.provider.auth ?? "api-key",
   };
 }
 
@@ -216,7 +216,7 @@ export function seedRunStart(p: {
     provider: p.provider.name,
     model: p.config.model,
     ...(p.config.effort ? { effort: p.config.effort } : {}),
-    credential: p.provider.auth ?? "unknown",
+    credential: p.provider.auth ?? "api-key",
   };
 }
 

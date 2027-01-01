@@ -39,6 +39,8 @@ const ORDER: Severity[] = ["blocker", "fix", "consider", "info"];
 export const SNIPPET_LINES = 15;
 /** Diff characters, over all cited files, that the prompt holds before it says it cut them. */
 export const VERIFY_DIFF_CHARS = 60_000;
+/** Most reading turns a verifier call may take, so verification stays bounded even on large batch caps. */
+export const VERIFY_MAX_TURNS = 15;
 
 const CITATION = {
   type: "object",
@@ -175,6 +177,14 @@ export function sectionOf(f: {
   const demanding = f.severity === "blocker" || f.severity === "fix";
   if (demanding && f.verification?.status === "inconclusive" && !f.verification.unreached) return "inconclusive";
   return "main";
+}
+
+/** Summary-only `consider` when verification is inconclusive; unreached findings fail open (docs/features/verify.md). */
+export function isQuietInconclusiveConsider(f: {
+  severity: Severity;
+  verification?: Pick<FindingVerification, "status" | "unreached">;
+}): boolean {
+  return f.severity === "consider" && f.verification?.status === "inconclusive" && !f.verification.unreached;
 }
 
 const UNVERIFIED: FindingVerification = { status: "unverified", reason: "", checked: [] };

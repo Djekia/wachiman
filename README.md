@@ -104,7 +104,8 @@ sent ([docs/usage-log.md](docs/usage-log.md)).
 
 **Let your coding agent run it.** `wachiman skills install` copies the `wachiman-review` agent
 skill, which teaches Claude Code or Codex to pick the range from what you ask, run a local review
-and present the findings, and the `wachiman-loop` skill, which fixes between loop rounds ([docs/local-review.md](docs/local-review.md#let-your-coding-agent-run-it)).
+and present the findings, the `wachiman-loop` skill, which fixes between loop rounds, and the
+`wachiman-audit` and `wachiman-eval` skills ([docs/local-review.md](docs/local-review.md#let-your-coding-agent-run-it)).
 
 **Review every pull request in GitHub Actions.** A short caller file in your repository follows the
 `@v1` tag (or pins an exact release if you want to hold a version), passes your key or subscription token and names the operator. Start with [docs/install.md](docs/install.md),
@@ -263,8 +264,8 @@ read with a notice. The `CLAUDE_REVIEW_*` variables were removed in v2.0.0; see 
   ([docs/providers/codex.md](docs/providers/codex.md)).
 - **npm releases:** version 1.10.0 was published by hand, without a provenance statement; the
   release workflow publishes later versions with one.
-- **Platforms:** macOS and Linux are covered by CI. Windows (Git Bash, PowerShell) is not tested
-  in CI and is expected to work wherever Node and Bun run.
+- **Platforms:** Linux (Ubuntu) is covered by CI. macOS and Windows (Git Bash, PowerShell) are
+  not yet tested in CI and are expected to work wherever Node and Bun run.
 
 ## Contributing
 

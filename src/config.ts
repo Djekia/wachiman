@@ -79,9 +79,15 @@ export interface EngineConfig {
    */
   trigger?: Trigger;
   batchBudgetUsd: number;
+  /** Set when `WACHIMAN_BATCH_BUDGET_USD` was set: an explicit limit wins over `ONE_READER_DEFAULTS`. */
+  batchBudgetUsdExplicit?: true;
   answerBudgetUsd: number;
   batchLines: number;
+  /** Set when `WACHIMAN_BATCH_LINES` was set: an explicit limit wins over `ONE_READER_DEFAULTS`. */
+  batchLinesExplicit?: true;
   batchChars: number;
+  /** Set when `WACHIMAN_BATCH_CHARS` was set: an explicit limit wins over `ONE_READER_DEFAULTS`. */
+  batchCharsExplicit?: true;
   dryRun: boolean;
   /**
    * `WACHIMAN_FULL_REVIEW`: a dry run reviews the whole pull request, as if it had never been
@@ -135,6 +141,8 @@ export interface EngineConfig {
    * `--max-turns` (Claude Code); Codex has no equivalent and ignores it.
    */
   maxTurns: number;
+  /** Set when `WACHIMAN_MAX_TURNS` was set: an explicit limit wins over `ONE_READER_DEFAULTS`. */
+  maxTurnsExplicit?: true;
   /**
    * `WACHIMAN_CALL_TIMEOUT_S`: wall-clock limit on one provider call, in seconds. The call is
    * killed when it passes and ends as `timeout`.
@@ -257,13 +265,16 @@ export interface EngineConfig {
    */
   readDeps: boolean;
   /**
-   * `WACHIMAN_ADAPTIVE_SQUAD` (`1`, `true`, `0`, `false`; unset means on), with `WACHIMAN_EXP_LEAD` read as its older
-   * name when the first is unset: risk-aware adaptive escalation for `patrol`, skipped when `WACHIMAN_LENSES` selects K9 units. After the review, a
-   * deterministic gate picks a tier (light, standard or exhaustive) from the change's risk to the product; only a
-   * standard or exhaustive change gets one lead call that may dispatch specialists, each asked one falsifiable question.
-   * Off, nothing runs and no prompt changes.
+   * `WACHIMAN_ADAPTIVE_SQUAD` (`1`, `true`, `0`, `false`; unset means on, except off with the one-reader
+   * default), with `WACHIMAN_EXP_LEAD` read as its older name when the first is unset: risk-aware adaptive escalation
+   * for `patrol`, skipped when `WACHIMAN_LENSES` selects K9 units. After the review, a deterministic gate picks a tier
+   * (light, standard or exhaustive) from the change's risk to the product; only a standard or exhaustive change gets
+   * one lead call that may dispatch specialists, each asked one falsifiable question. Off, nothing runs and no prompt
+   * changes.
    */
   adaptiveSquad: boolean;
+  /** Set when `WACHIMAN_ADAPTIVE_SQUAD` or `WACHIMAN_EXP_LEAD` was set: that explicit value wins over `resolveModelDefaults`. */
+  adaptiveSquadExplicit?: true;
   /** `WACHIMAN_LEAD_MAX_TASKS`: the most specialists one pull request may use, across all its batches (a positive integer, default 3, never more than 3). */
   leadMaxTasks: number;
   /**
@@ -306,15 +317,18 @@ export interface EngineConfig {
    */
   expContractTrace: boolean;
   /**
-   * `WACHIMAN_EXP_ONE_READER` (`1`, `true`, `finder`, `code-first`, `0`, `false`; unset means off): experimental. One call reads the whole change in four passes
-   * and reports its doubts with their confidence, in place of 1,000-line batches with a hunk ledger. The squad and the verifier stay
-   * (docs/features/patrol.md). It also raises the defaults in `ONE_READER_DEFAULTS`; an explicit value of any of them wins.
-   * Operator environment only; never read from `.wachiman.yml`. Any other value leaves it off, and so does `WACHIMAN_EXP_PROMPT=v1`.
+   * `WACHIMAN_EXP_ONE_READER` (`1`, `true`, `finder`, `code-first`, `0`, `false`; unset means off, except the finder default in
+   * `resolveModelDefaults`): experimental. One call reads the whole change in four passes and reports its doubts with their confidence, in
+   * place of 1,000-line batches with a hunk ledger. The squad and the verifier stay (docs/features/patrol.md). It also raises the defaults
+   * in `ONE_READER_DEFAULTS`; an explicit value of any of them wins. Operator environment only; never read from `.wachiman.yml`. An
+   * explicit `0` or `false` is the off switch, any other unknown value leaves it off, and so does `WACHIMAN_EXP_PROMPT=v1`.
    */
   expOneReader: boolean;
+  /** Set when `WACHIMAN_EXP_ONE_READER` was non-empty: its explicit value (including `0` or an unknown one) wins over the model's default. */
+  expOneReaderExplicit?: true;
   /**
-   * `WACHIMAN_EXP_ONE_READER=finder`: experimental. The one reader with `finderTask` (five questions, every doubt reported) in place of the
-   * four passes. It turns `expOneReader` on, with the same limits.
+   * `WACHIMAN_EXP_ONE_READER=finder` (today's five questions), or the default of the models in `asksFiveQuestionsByDefault`: the one
+   * reader with `finderTask` (five questions, every doubt reported) in place of the four passes. It turns `expOneReader` on, with the same limits.
    */
   expFinder: boolean;
   /**
@@ -335,6 +349,20 @@ export interface EngineConfig {
    * Operator environment only; never read from `.wachiman.yml`. Any other value leaves it off.
    */
   expSecondLook: boolean;
+  /**
+   * `WACHIMAN_EXP_SECOND_LOOK_DEPS` (`1`, `true`, `0`, `false`; unset means off): experimental. Combines the targeted second look with
+   * state-machine exit checks and conditional pinned dependency source verification (only when the PR adds, bumps, or starts importing a
+   * dependency), deferring local read-only dependency directories out of the first pass into the second look (docs/features/patrol.md).
+   * Off, every prompt and call count is unchanged. Operator environment only; never read from `.wachiman.yml`.
+   */
+  expSecondLookDeps: boolean;
+  /**
+   * `WACHIMAN_EXP_CALLEE_BODIES` (`1`, `true`, `0`, `false`; unset means off): experimental. Each review call's prompt also carries the
+   * resolved bodies of functions called or replaced by the changed production lines, plus destructors/cleanup methods of handles used in
+   * those changes, prioritising removed/replaced fragile calls first (docs/features/patrol.md). Off, every prompt is what it was.
+   * Operator environment only; never read from `.wachiman.yml`. Any other value leaves it off.
+   */
+  expCalleeBodies: boolean;
   /**
    * `WACHIMAN_EXP_OBLIGATIONS` (`1`, `true`, `0`, `false`; unset means off): experimental. Four more data-path questions
    * (`effective-configuration`, `outcome-accounting`, `snapshot-freshness`, `error-channel-preservation`) that never escalate
@@ -401,9 +429,12 @@ export const DEFAULT_CONTEXT_GRAPH_BYTES = 24 * 1024;
 export const DEFAULT_BUDGET_USD = 10;
 export const DEFAULT_AUTO_BUDGET_USD = 20;
 export const DEFAULT_BATCH_BUDGET_USD = 1.5;
+export const DEFAULT_BATCH_LINES = 1000;
+export const DEFAULT_BATCH_CHARS = 140000;
 /**
- * The defaults `WACHIMAN_EXP_ONE_READER` raises, so that one call can hold a large change and finish it. Of the 168 pull requests of the
- * Validation Bench, 158 fit whole in these limits and 134 in the ordinary ones. The timeout stays under the job's 30 minutes.
+ * The defaults `WACHIMAN_EXP_ONE_READER` raises (and the one-reader default raises), so that one call can hold a large change and finish it.
+ * Of the 168 pull requests of the Validation Bench, 158 fit whole in these limits and 134 in the ordinary ones. The timeout stays under the
+ * job's 30 minutes.
  */
 export const ONE_READER_DEFAULTS = { batchLines: 5000, batchChars: 400000, batchBudgetUsd: 5, maxTurns: 80, callTimeoutS: 1500 } as const;
 /** Automatic review runs of one repository per UTC day; `0` is unlimited. */
@@ -442,8 +473,53 @@ export const DEFAULT_VERIFIER_MODELS: Partial<Record<(typeof PROVIDER_NAMES)[num
 export const AUTO_PROVISIONAL_EFFORT: Effort = "medium";
 /** `WACHIMAN_EFFORT` and `effort:` in `.wachiman.yml` take this besides the efforts: pick the effort from the diff (src/adaptive-effort.ts). */
 export const EFFORT_AUTO = "auto";
+
+const CLAUDE_OPUS_ID = /^(claude-)?opus(-|$)/i;
+/** Whether `model` is a Claude Opus model id (`claude-opus-5-5`) or the bare `opus` alias the engine accepts. */
+export const isClaudeOpusModel = (model: string) => CLAUDE_OPUS_ID.test(model.trim());
+
+const CLAUDE_SONNET_5_6_ID = /^(claude-)?sonnet-5-6(?!\d)/i;
+/**
+ * The Claude models that review with the five questions unless the operator says otherwise. Sonnet is named by version: 5.5 failed the
+ * trial 5.6 passed, and the bare `sonnet` alias is whichever Sonnet the installed Claude Code picks (docs/features/patrol.md, "Decisions").
+ */
+export const asksFiveQuestionsByDefault = (model: string) => isClaudeOpusModel(model) || CLAUDE_SONNET_5_6_ID.test(model.trim());
+
+/**
+ * Applies or removes the five-questions default (docs/features/patrol.md, "One reader"). Pure and idempotent; call it
+ * wherever `config.model` becomes final.
+ */
+export function resolveModelDefaults(config: EngineConfig): EngineConfig {
+  if (config.expOneReaderExplicit) return config;
+  const fiveQuestions =
+    config.provider === "claude-code" &&
+    asksFiveQuestionsByDefault(config.model) &&
+    config.expPrompt !== "v1" &&
+    config.lenses === undefined;
+  const providerTimeoutDefault = DEFAULT_CALL_TIMEOUTS_S[config.provider as keyof typeof DEFAULT_CALL_TIMEOUTS_S] ?? DEFAULT_CALL_TIMEOUT_S;
+  return {
+    ...config,
+    expOneReader: fiveQuestions,
+    expFinder: fiveQuestions,
+    expCodeFirst: false,
+    adaptiveSquad: config.adaptiveSquadExplicit ? config.adaptiveSquad : !fiveQuestions,
+    batchLines: config.batchLinesExplicit ? config.batchLines : fiveQuestions ? ONE_READER_DEFAULTS.batchLines : DEFAULT_BATCH_LINES,
+    batchChars: config.batchCharsExplicit ? config.batchChars : fiveQuestions ? ONE_READER_DEFAULTS.batchChars : DEFAULT_BATCH_CHARS,
+    batchBudgetUsd: config.batchBudgetUsdExplicit
+      ? config.batchBudgetUsd
+      : fiveQuestions
+        ? ONE_READER_DEFAULTS.batchBudgetUsd
+        : DEFAULT_BATCH_BUDGET_USD,
+    maxTurns: config.maxTurnsExplicit ? config.maxTurns : fiveQuestions ? ONE_READER_DEFAULTS.maxTurns : DEFAULT_MAX_TURNS,
+    callTimeoutS: config.callTimeoutExplicit
+      ? config.callTimeoutS
+      : fiveQuestions
+        ? Math.max(providerTimeoutDefault, ONE_READER_DEFAULTS.callTimeoutS)
+        : providerTimeoutDefault,
+  };
+}
 /** The providers whose effort is `auto` when nothing sets it. */
-export const AUTO_EFFORT_PROVIDERS: readonly string[] = ["codex", "antigravity", "opencode", "opencode-free"];
+export const AUTO_EFFORT_PROVIDERS: readonly string[] = ["codex", "opencode", "opencode-free"];
 /** Providers that need a longer default per-call wall-clock limit than `DEFAULT_CALL_TIMEOUT_S`. */
 export const DEFAULT_CALL_TIMEOUTS_S: Partial<Record<(typeof PROVIDER_NAMES)[number], number>> = {
   opencode: 1800,
@@ -765,6 +841,8 @@ export function loadConfig(
   const expOneReaderRaw = env.WACHIMAN_EXP_ONE_READER?.trim();
   const expEnclosingCodeRaw = env.WACHIMAN_EXP_ENCLOSING_CODE?.trim();
   const expSecondLookRaw = env.WACHIMAN_EXP_SECOND_LOOK?.trim();
+  const expSecondLookDepsRaw = env.WACHIMAN_EXP_SECOND_LOOK_DEPS?.trim();
+  const expCalleeBodiesRaw = env.WACHIMAN_EXP_CALLEE_BODIES?.trim();
   const expObligationsRaw = env.WACHIMAN_EXP_OBLIGATIONS?.trim();
   const adaptiveSquadRaw = get("ADAPTIVE_SQUAD");
   if (adaptiveSquadRaw !== undefined && !["0", "1", "true", "false"].includes(adaptiveSquadRaw)) {
@@ -840,9 +918,12 @@ export function loadConfig(
     threadsBudgetUsd: number("THREADS_BUDGET_USD", 0.25),
     trigger: trigger || undefined,
     batchBudgetUsd: number("BATCH_BUDGET_USD", expOneReader ? ONE_READER_DEFAULTS.batchBudgetUsd : DEFAULT_BATCH_BUDGET_USD),
+    ...(get("BATCH_BUDGET_USD") !== undefined ? { batchBudgetUsdExplicit: true as const } : {}),
     answerBudgetUsd: number("ANSWER_BUDGET_USD", 1),
-    batchLines: number("BATCH_LINES", expOneReader ? ONE_READER_DEFAULTS.batchLines : 1000, true),
-    batchChars: number("BATCH_CHARS", expOneReader ? ONE_READER_DEFAULTS.batchChars : 140000, true),
+    batchLines: number("BATCH_LINES", expOneReader ? ONE_READER_DEFAULTS.batchLines : DEFAULT_BATCH_LINES, true),
+    ...(get("BATCH_LINES") !== undefined ? { batchLinesExplicit: true as const } : {}),
+    batchChars: number("BATCH_CHARS", expOneReader ? ONE_READER_DEFAULTS.batchChars : DEFAULT_BATCH_CHARS, true),
+    ...(get("BATCH_CHARS") !== undefined ? { batchCharsExplicit: true as const } : {}),
     dryRun,
     fullReview,
     expectedHead: get("EXPECTED_HEAD"),
@@ -857,6 +938,7 @@ export function loadConfig(
     ...(get("LENSES") !== undefined ? { lenses: get("LENSES")! } : {}),
     modeSource: mode.source,
     maxTurns: number("MAX_TURNS", expOneReader ? ONE_READER_DEFAULTS.maxTurns : DEFAULT_MAX_TURNS, true),
+    ...(get("MAX_TURNS") !== undefined ? { maxTurnsExplicit: true as const } : {}),
     callTimeoutS: number(
       "CALL_TIMEOUT_S",
       Math.max(
@@ -894,6 +976,7 @@ export function loadConfig(
     k9Coverage: k9CoverageRaw === "1" || k9CoverageRaw === "true",
     readDeps: readDepsRaw !== "0" && readDepsRaw !== "false",
     adaptiveSquad: squadRaw === undefined || squadRaw === "1" || squadRaw === "true",
+    ...(squadRaw !== undefined ? { adaptiveSquadExplicit: true as const } : {}),
     expSquadWithLenses: expSquadWithLensesRaw === "1" || expSquadWithLensesRaw === "true",
     leadMaxTasks: Math.min(number("LEAD_MAX_TASKS", DEFAULT_LEAD_MAX_TASKS, true), DEFAULT_LEAD_MAX_TASKS),
     dumpPrompts: get("DUMP_PROMPTS")?.trim() || undefined,
@@ -903,10 +986,13 @@ export function loadConfig(
     expQuestions: expQuestionsRaw === "1" || expQuestionsRaw === "true",
     expContractTrace: expContractTraceRaw === "1" || expContractTraceRaw === "true",
     expOneReader,
+    ...(expOneReaderRaw ? { expOneReaderExplicit: true as const } : {}),
     expFinder,
     expCodeFirst,
     expEnclosingCode: expEnclosingCodeRaw === "1" || expEnclosingCodeRaw === "true",
     expSecondLook: expSecondLookRaw === "1" || expSecondLookRaw === "true",
+    expSecondLookDeps: expSecondLookDepsRaw === "1" || expSecondLookDepsRaw === "true",
+    expCalleeBodies: expCalleeBodiesRaw === "1" || expCalleeBodiesRaw === "true",
     expObligations: expObligationsRaw === "1" || expObligationsRaw === "true",
     ...(expPromptRaw ? { expPrompt: expPromptRaw as ExpPromptVersion } : {}),
     ledgerUrl,
@@ -926,18 +1012,64 @@ export function loadConfig(
 
 /** Template values that look like a login but belong to nobody the consumer chose. */
 const PLACEHOLDER_OPERATORS = ["your-github-login"];
+/** Characters a GitHub login (or an Enterprise Managed User login) may contain in `operator`. */
+const OPERATOR_LOGIN = /^[A-Za-z0-9_-]+$/;
+
+const isPlaceholderOperator = (login: string) => {
+  const lower = login.toLowerCase();
+  return lower.startsWith("edit") || PLACEHOLDER_OPERATORS.includes(lower);
+};
 
 /**
- * Why `operator` cannot be trusted as the operator's login, or undefined when it can. The
+ * The GitHub logins in the comma-separated `operator` list, trimmed and deduplicated without regard
+ * to case (the first spelling wins). Empty or malformed input yields `[]`. Placeholder checks live
+ * in `operatorProblem` so real signed-in logins (for example `edith` in local memory seed) are not
+ * silently dropped here.
+ */
+export function parseOperators(operator: string | undefined): string[] {
+  if (operator === undefined) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const part of operator.split(",")) {
+    const login = part.trim();
+    if (login === "" || !OPERATOR_LOGIN.test(login)) return [];
+    const key = login.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(login);
+  }
+  return out;
+}
+
+/** Whether `login` is one of the exact, case-insensitive logins in `operator`; never a substring match. */
+export function isOperator(login: string | undefined, operator: string | undefined): boolean {
+  const candidate = (login ?? "").trim();
+  if (candidate === "") return false;
+  const lower = candidate.toLowerCase();
+  return parseOperators(operator).some((entry) => entry.toLowerCase() === lower);
+}
+
+/**
+ * Why `operator` cannot be trusted as the operator's login list, or undefined when it can. The
  * templates ship placeholders that are valid, possibly registrable logins: whoever registered one
- * would become the operator of every repository that forgot to edit it.
+ * would become an operator of every repository that forgot to edit it.
  */
 export function operatorProblem(operator: string | undefined): string | undefined {
-  const login = (operator ?? "").trim();
-  if (login === "") return "The operator login is empty. Set `operator` (WACHIMAN_OPERATOR) to your GitHub login.";
-  const lower = login.toLowerCase();
-  if (lower.startsWith("edit") || PLACEHOLDER_OPERATORS.includes(lower)) {
-    return `The operator login is still the template placeholder "${login}". Set \`operator\` (WACHIMAN_OPERATOR) to your GitHub login.`;
+  const raw = operator ?? "";
+  if (raw.trim() === "") return "The operator login is empty. Set `operator` (WACHIMAN_OPERATOR) to your GitHub login.";
+  if (/\s/.test(raw)) {
+    return `The operator login must not contain whitespace (spaces, tabs or newlines); use GitHub logins separated by commas with no spaces, got "${raw}". Set \`operator\` (WACHIMAN_OPERATOR) to your GitHub login or comma-separated logins.`;
+  }
+  for (const login of raw.split(",")) {
+    if (login === "") {
+      return `The operator login has an empty entry between commas in "${raw}". Set \`operator\` (WACHIMAN_OPERATOR) to one or more comma-separated GitHub logins.`;
+    }
+    if (isPlaceholderOperator(login)) {
+      return `The operator login is still the template placeholder "${login}". Set \`operator\` (WACHIMAN_OPERATOR) to your GitHub login.`;
+    }
+    if (!OPERATOR_LOGIN.test(login)) {
+      return `The operator login "${login}" is not a GitHub login: use letters, digits, underscores or hyphens, separated by commas with no spaces.`;
+    }
   }
   return undefined;
 }

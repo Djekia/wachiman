@@ -607,12 +607,19 @@ const initPage: Page = {
     "Write the GitHub Actions caller workflow (.github/workflows/wachiman-review.yml), or, with --mode local, write no workflow and hand over to setup (which may download ripgrep, see setup --help). With a repository kind, also write .wachiman.yml. It writes a pointer to the wachiman-loop skill into AGENTS.md (or CLAUDE.md). It can also install the PR description template. In a terminal it asks once, last, whether to share usage metrics (default No; not asked when DO_NOT_TRACK is set to anything but empty, 0 or false, WACHIMAN_TELEMETRY set to 0, false, off or no, CI or GITHUB_ACTIONS is set, you already answered, or with --dry-run; nothing is stored without a terminal).",
   options: [
     ["--mode github|local|both", "What to set up. Required without a terminal"],
-    ["--operator <login>", "The GitHub login allowed to command the reviewer. Required for github and both without a terminal"],
+    [
+      "--operator <login[,login...]>",
+      "One GitHub login allowed to command the reviewer, or a comma-separated list with no spaces. Required for github and both without a terminal",
+    ],
     [
       "--version <tag>",
-      "The ref written after review.yml@: vX.Y.Z or a 40-character commit SHA, to hold one version. Default: the major tag of this build (v1), which follows every stable 1.x release",
+      "The ref written after review.yml@ (wachiman-platform.yml@ with --ledger): vX.Y.Z or a 40-character commit SHA, to hold one version. Default: the major tag of this build (v1), which follows every stable 1.x release",
     ],
     ["--path <file>", "Default: .github/workflows/wachiman-review.yml; a .yml or .yaml file directly in .github/workflows/"],
+    [
+      "--ledger <url>",
+      "Enroll the workflow in the spend ledger at this https:// URL: it calls wachiman-platform.yml, grants id-token: write and sets ledger_url. github and both only; --version must be v1.17.0 or later",
+    ],
     [
       "--project-kind monorepo|single",
       "The kind of repository, recorded in .wachiman.yml (metadata only). Asked on a terminal; without one, the file is left alone",
@@ -876,7 +883,7 @@ const SKILLS_ENV: readonly Row[] = [HOME_ENV, ["CLAUDE_CONFIG_DIR", "Its skills 
 const skillsPage: Page = {
   usage: skillsUsage,
   summary:
-    "Copy the wachiman-review, wachiman-loop and wachiman-audit agent skills into ~/.agents/skills and each Claude Code config directory, or remove the copies it marked. Never touches ~/.wachiman.",
+    "Copy the wachiman-review, wachiman-loop, wachiman-audit and wachiman-eval agent skills into ~/.agents/skills and each Claude Code config directory, or remove the copies it marked. Never touches ~/.wachiman.",
   options: [
     ["--dir <path>", "Add a skills directory of your own; may repeat"],
     ["--json", "install only: print wachiman.skills/1"],
@@ -964,7 +971,7 @@ const prTemplatePageRoot: Page = {
     ),
     check: prTemplatePage(
       checkUsage,
-      "Check a PR description against the template: headings and their order, the status rows, Needs you, the Risk floor, the footer commit, and the breaking-change marker. Findings go to stderr.",
+      "Check a PR description against the template: headings and their order, the status rows, Needs you, the Risk floor, the footer commit, the breaking-change marker, and release-please override directives. Findings go to stderr.",
       [
         ["<file>", "A description on disk; needs --title. The template is read from the working tree"],
         ["--pr <n>", "Read title, body, head, commits and files through gh; the template is read at the PR's head commit"],
@@ -1186,6 +1193,179 @@ const memoryPage: Page = {
   },
 };
 
+const evalDocs = `${DOCS}/cli.md#eval`;
+const evalExit: readonly Row[] = [
+  ["0", "Done, including --dry-run, --help, or a budget-stopped run"],
+  ["1", "A run, provider or database error"],
+  ["2", "Usage error, invalid suite or arms file, or temporal leakage refusal"],
+  ["130", "Interrupted with Ctrl-C"],
+];
+
+const evalPage: Page = {
+  usage: `wachiman eval run [--suite <file>] [--arms <file>] [--arm <spec>]… [--split dev|holdout|all] [--runs <n>]
+                  [--budget <usd>] [--dry-run] [--no-cache] [--judge <provider[:model]> | --no-judge] [--format terminal|json] [--repo-dir <dir>]
+wachiman eval mine [--since <ref>] [--limit <n>] [--max-healthy <n>] [--write] [--force] [--out <file>] [--format terminal|json] [--repo-dir <dir>]
+wachiman eval compare [--run <id> | --latest] [--suite <file>] [--format terminal|json] [--reveal-holdout] [--repo-dir <dir>]
+wachiman eval verdict <case-id> (--bug <bug-id> caught|missed | --finding <fingerprint> real-bug|noise) [--reason <text>] [--repo-dir <dir>]
+wachiman eval list [--json] [--limit <n>] [--repo-dir <dir>]
+wachiman eval delete (<run-id> | --all | --older-than <days>) [--repo-dir <dir>]`,
+  summary:
+    "Benchmark models and rules on past repository bugs. Reads .wachiman/eval/cases.json and arms.json, runs interleaved cached reviews in isolated zero-leak fixtures, judges findings against the head snapshot, and stores results in ~/.wachiman/eval.sqlite. Nothing leaves your machine except the provider calls of each arm and judge.",
+  options: [
+    REPO_DIR,
+    ["--suite <file>", "The eval suite. Default: <repo>/.wachiman/eval/cases.json (format wachiman.eval-cases/1)"],
+    ["--arms <file>", "The arms file. Default: <repo>/.wachiman/eval/arms.json (format wachiman.eval-arms/1)"],
+    ["--arm <spec>", "An inline or named arm, repeatable: provider[:model][@effort], or a name in arms.json"],
+    ["--split dev|holdout|all", "Which case split to run. Default: dev"],
+    ["--runs <n>", "How many runs per case and arm. Default: 1"],
+    ["--budget <usd>", "Total spend ceiling for this eval run, enforced before uncached cells and judge calls. Default: 10"],
+    ["--dry-run", "Print the matrix with cache hits, pending cells and the budget ceiling; make no provider call and write no run"],
+    ["--no-cache", "Ignore cached complete cells and rerun every cell"],
+    [
+      "--judge <provider[:model]>",
+      "Judge provider and model. Default: a cross-family signed-in provider (antigravity or claude-code, never codex)",
+    ],
+    ["--no-judge", "Skip automatic judging after the review matrix"],
+    ["--format terminal|json", "Terminal summary or wachiman.eval-run/1. Default: terminal"],
+    ["--run <id>", "compare: the eval run to compare. Default: the latest run for this repository"],
+    ["--latest", "compare: compare the latest run for this repository"],
+    ["--reveal-holdout", "compare: show holdout per-case details and record the reveal in eval_reveals"],
+    ["--since <ref>", "mine: only scan commits newer than this ref, or since this date"],
+    ["--max-healthy <n>", "mine: size-matched healthy control commits to add. Default: the number of bug cases"],
+    ["--write", "mine: write .wachiman/eval/cases.json (or --out); refuses to overwrite without --force"],
+    ["--force", "mine: with --write, overwrite an existing suite file"],
+    ["--out <file>", "mine: with --write, write the suite to this file instead"],
+    ["--limit <n>", "list: the most runs to print (default 50); mine: the most bug cases (default 20)"],
+    ["--json", "list: print the runs as a JSON array"],
+    ["--all", "delete: remove every run and cached cell"],
+    ["--older-than <days>", "delete: remove runs and cached cells older than this many days"],
+  ],
+  env: [HOME_ENV, ["WACHIMAN_BUDGET_USD", "Set per cell to the smaller of the eval budget left and the arm ceiling"]],
+  exit: evalExit,
+  examples: [
+    "wachiman eval run --dry-run",
+    "wachiman eval run --arm opencode-free --runs 1 --budget 2",
+    "wachiman eval mine --limit 20",
+    "wachiman eval mine --since HEAD~200 --write",
+    "wachiman eval compare --latest",
+    "wachiman eval verdict bug-1 --bug bug-a missed --reason false-positive",
+    "wachiman eval list --limit 10",
+    "wachiman eval delete --all",
+  ],
+  docs: evalDocs,
+  subs: {
+    run: {
+      usage: `wachiman eval run [--suite <file>] [--arms <file>] [--arm <spec>]… [--split dev|holdout|all] [--runs <n>]
+                  [--budget <usd>] [--dry-run] [--no-cache] [--judge <provider[:model]> | --no-judge] [--format terminal|json] [--repo-dir <dir>]`,
+      summary:
+        "Run the cached, budget-capped eval matrix over the selected cases and arms. Interleaves runs, reuses one zero-leak fixture per case, skips complete cache hits, judges bug cases against the head snapshot, prints the compare summary, and records partial or quota runs as not_measured so they are never counted as misses. Ctrl-C stops at exit 130.",
+      options: [
+        ["--suite <file>", "The eval suite. Default: <repo>/.wachiman/eval/cases.json"],
+        ["--arms <file>", "The arms file. Default: <repo>/.wachiman/eval/arms.json"],
+        ["--arm <spec>", "An inline or named arm, repeatable: provider[:model][@effort], or a name in arms.json"],
+        ["--split dev|holdout|all", "Which case split to run. Default: dev"],
+        ["--runs <n>", "How many runs per case and arm. Default: 1"],
+        ["--budget <usd>", "Total spend ceiling for this eval run. Default: 10"],
+        ["--dry-run", "Print the matrix with cache hits, pending cells and the budget ceiling; make no provider call"],
+        ["--no-cache", "Ignore cached complete cells and rerun every cell"],
+        [
+          "--judge <provider[:model]>",
+          "Judge provider and model. Default: a cross-family signed-in provider (antigravity or claude-code, never codex)",
+        ],
+        ["--no-judge", "Skip automatic judging after the review matrix"],
+        ["--format terminal|json", "Terminal summary or wachiman.eval-run/1. Default: terminal"],
+        REPO_DIR,
+      ],
+      env: [HOME_ENV, ["WACHIMAN_BUDGET_USD", "Set per cell to the remaining eval budget"]],
+      exit: evalExit,
+      examples: ["wachiman eval run --dry-run", "wachiman eval run --arm opencode-free --budget 2"],
+      docs: evalDocs,
+    },
+    mine: {
+      usage:
+        "wachiman eval mine [--since <ref>] [--limit <n>] [--max-healthy <n>] [--write] [--force] [--out <file>] [--format terminal|json] [--repo-dir <dir>]",
+      summary:
+        "Mine draft eval cases offline from local Git history with rename-aware SZZ blame and size-matched healthy control commits. Never calls a model, network or gh. Pure-addition fixes are reported as skipped omission fixes instead of misblamed. Writes .wachiman/eval/cases.json only with --write.",
+      options: [
+        ["--since <ref>", "Only scan commits newer than this git ref, or since this date"],
+        ["--limit <n>", "The most bug cases to mine. Default: 20"],
+        ["--max-healthy <n>", "The most size-matched healthy controls to add. Default: the number of bug cases"],
+        ["--write", "Write the draft suite to .wachiman/eval/cases.json (or --out); refuses to overwrite without --force"],
+        ["--force", "With --write, overwrite an existing suite file"],
+        ["--out <file>", "With --write, write the suite to this file instead"],
+        ["--format terminal|json", "Summary or wachiman eval mine JSON. Default: terminal"],
+        REPO_DIR,
+      ],
+      exit: evalExit,
+      examples: ["wachiman eval mine --limit 20", "wachiman eval mine --since HEAD~200 --write", "wachiman eval mine --format json"],
+      docs: evalDocs,
+    },
+    compare: {
+      usage:
+        "wachiman eval compare [--run <id> | --latest] [--suite <file>] [--format terminal|json] [--reveal-holdout] [--repo-dir <dir>]",
+      summary:
+        "Compare arms of a stored eval run: Recall (majority > measured_runs / 2), Noise on healthy controls (minus real-bug verdicts, an upper bound), Guardrail bugs lost vs baseline, spread significance, and Cost/PR. Holdout stays blinded unless --reveal-holdout is passed, which writes an audit row to eval_reveals. No model is called.",
+      options: [
+        ["--run <id>", "The eval run to compare. Default: the latest run for this repository"],
+        ["--latest", "Compare the latest run for this repository"],
+        ["--suite <file>", "Override the suite file recorded on the run"],
+        ["--format terminal|json", "Aligned terminal tables or wachiman.eval-compare/1 JSON. Default: terminal"],
+        ["--reveal-holdout", "Show holdout per-case details and record the reveal in eval_reveals"],
+        REPO_DIR,
+      ],
+      env: [HOME_ENV],
+      exit: evalExit,
+      examples: ["wachiman eval compare --latest", "wachiman eval compare --run run_… --format json"],
+      docs: evalDocs,
+    },
+    verdict: {
+      usage:
+        "wachiman eval verdict <case-id> (--bug <bug-id> caught|missed | --finding <fingerprint> real-bug|noise) [--reason <text>] [--repo-dir <dir>]",
+      summary:
+        "Record a human verdict in ~/.wachiman/eval.sqlite: override a judge call on a bug (caught|missed) or mark a healthy-PR finding as real-bug (removing it from noise) or noise. No model is called.",
+      options: [
+        ["<case-id>", "The eval case id"],
+        ["--bug <bug-id>", "Override a bug case's judgment with caught or missed"],
+        ["--finding <fingerprint>", "Mark a healthy finding fingerprint as real-bug or noise"],
+        ["--reason <text>", "Optional reason stored with the verdict"],
+        REPO_DIR,
+      ],
+      env: [HOME_ENV],
+      exit: evalExit,
+      examples: [
+        "wachiman eval verdict bug-1 --bug bug-a caught",
+        'wachiman eval verdict healthy-1 --finding 0123456789abcdef real-bug --reason "real regression"',
+      ],
+      docs: evalDocs,
+    },
+    list: {
+      usage: "wachiman eval list [--json] [--limit <n>] [--repo-dir <dir>]",
+      summary:
+        "List eval runs stored in ~/.wachiman/eval.sqlite, newest first: id, status, split, runs per case, total cost, creation time and repository key. No model is called.",
+      options: [["--json", "Print the runs as a JSON array"], ["--limit <n>", "The most runs to print. Default: 50"], REPO_DIR],
+      env: [HOME_ENV],
+      exit: evalExit,
+      examples: ["wachiman eval list", "wachiman eval list --limit 10 --json"],
+      docs: evalDocs,
+    },
+    delete: {
+      usage: "wachiman eval delete (<run-id> | --all | --older-than <days>) [--repo-dir <dir>]",
+      summary:
+        "Delete one eval run by id, runs and cached cells older than some days, or every run and cached cell (--all) from ~/.wachiman/eval.sqlite. No model is called.",
+      options: [
+        ["<run-id>", "The eval run to delete"],
+        ["--all", "Delete every eval run and cached cell"],
+        ["--older-than <days>", "Delete runs and cached cells older than this many days"],
+        REPO_DIR,
+      ],
+      env: [HOME_ENV],
+      exit: evalExit,
+      examples: ["wachiman eval delete run_…", "wachiman eval delete --older-than 30", "wachiman eval delete --all"],
+      docs: evalDocs,
+    },
+  },
+};
+
 const prStatePage: Page = {
   usage: prStateUsage,
   summary:
@@ -1227,6 +1407,7 @@ const PAGES: Readonly<Record<string, Page>> = {
   loop: loopPage,
   ask: askPage,
   "pr-state": prStatePage,
+  eval: evalPage,
   history: historyPage,
   status: statusPage,
   dashboard: dashboardPage,
@@ -1327,6 +1508,7 @@ export function rootHelp(paint: Paint = plain): string {
       ["local", "Review a branch, commit, or working-tree changes"],
       ["loop", "Run one round of a tracked review loop"],
       ["ask", "Explain a change or ask a question"],
+      ["eval", "Benchmark models and rules on past repository bugs"],
     ]),
     "",
     paint("Results", "strong"),

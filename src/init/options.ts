@@ -51,6 +51,7 @@ export interface RawInitFlags {
   operator?: string;
   version?: string;
   path?: string;
+  ledger?: string;
   projectKind?: string;
   /** `--prompt <file>`: the repository's own review prompt, recorded as `prompt.file` in `.wachiman.yml`. */
   prompt?: string;
@@ -72,7 +73,7 @@ export interface RawInitFlags {
 export interface InitOptions {
   mode: InitMode;
   /** Present iff mode !== "local". */
-  github?: { operator: string; tag: string; path: string; force: boolean; dryRun: boolean };
+  github?: { operator: string; tag: string; path: string; ledgerUrl?: string; force: boolean; dryRun: boolean };
   /** Install the PR description template after the workflow work. Absent means no: a script that did not ask gets no new file. */
   prTemplate?: boolean;
   /** False (`--no-agent-pointer`) skips the pointer in AGENTS.md or CLAUDE.md; absent means write it. */
@@ -91,13 +92,16 @@ export interface InitOptions {
 export type ResolveResult<T> = { ok: true; options: T } | { ok: false; error: string };
 
 /** The ref `init` writes without `--version`. See docs/architecture.md and docs/releasing.md. */
-export const DEFAULT_WORKFLOW_REF: string | undefined = "v1";
+export const DEFAULT_WORKFLOW_REF: string | undefined = "v2";
 
 export const DEFAULT_WORKFLOW_PATH = ".github/workflows/wachiman-review.yml";
 const WORKFLOWS_DIR = ".github/workflows/";
 
-const OPERATOR = /^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$/;
+const OPERATOR = /^[A-Za-z0-9](?:[A-Za-z0-9_]|-(?=[A-Za-z0-9_])){0,38}$/;
 const TAG = /^(?:v\d+(?:\.\d+\.\d+)?|[0-9a-f]{40})$/;
+const BETA_TAG = /^v\d+\.\d+\.\d+-beta\.\d+$/;
+/** Scheme, host, port and path only: nothing that can end the quoted YAML string or start a GitHub `${{ }}` expression. */
+const LEDGER_URL_CHARACTERS = /^[A-Za-z0-9._~%:/[\]-]+$/;
 const GITHUB_ONLY_FLAGS = [
   ["operator", "--operator"],
   ["version", "--version"],
@@ -107,18 +111,96 @@ const GITHUB_ONLY_FLAGS = [
 
 export const initModes: readonly InitMode[] = ["github", "local", "both"];
 
-/** Why `login` cannot be the operator, or undefined when it can. */
-export function operatorProblem(login: string): string | undefined {
-  return OPERATOR.test(login)
-    ? undefined
-    : `--operator "${login}" is not a GitHub login: 1 to 39 letters, digits or single dashes, starting and ending with a letter or digit.`;
+/** Why `operator` cannot be the operator list, or undefined when it can. */
+export function operatorProblem(operator: string): string | undefined {
+  if (operator.trim() === "") {
+    return "--operator is empty: give one GitHub login or comma-separated logins with no spaces (for example alice or alice,bob).";
+  }
+  if (/[\r\n]/.test(operator)) return `--operator "${operator}" contains a line break; give GitHub logins separated by commas.`;
+  for (const part of operator.split(",")) {
+    const login = part.trim();
+    if (login === "") {
+      return `--operator "${operator}" has an empty login between commas: give one GitHub login or comma-separated logins with no spaces (for example alice or alice,bob).`;
+    }
+    const lower = login.toLowerCase();
+    if (lower.startsWith("edit") || lower === "your-github-login") {
+      return `--operator "${login}" is still the template placeholder; set it to your GitHub login or comma-separated logins.`;
+    }
+    if (!OPERATOR.test(login)) {
+      return `--operator "${login}" is not a GitHub login: 1 to 39 letters, digits, underscores or single dashes, starting with a letter or digit.`;
+    }
+  }
+  return undefined;
 }
 
-/** Why `tag` cannot be written, or undefined when it can. Only `vX.Y.Z`, the major tag `vX` and a full lowercase commit SHA qualify. */
-export function tagProblem(tag: string): string | undefined {
-  return TAG.test(tag)
+/** The validated operator list in the compact form written to the caller workflow, deduplicated without regard to case. */
+export function normaliseOperator(operator: string): string {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const part of operator.split(",")) {
+    const login = part.trim();
+    const key = login.toLowerCase();
+    if (login === "" || seen.has(key)) continue;
+    seen.add(key);
+    out.push(login);
+  }
+  return out.join(",");
+}
+
+/** Why `tag` cannot be written, or undefined when it can. */
+export function tagProblem(tag: string, ledger = false): string | undefined {
+  return TAG.test(tag) || (ledger && BETA_TAG.test(tag))
     ? undefined
     : `--version "${tag}" is not a release tag: use vX.Y.Z (for example v1.5.0), the major tag vX (for example v1) or a full 40-character commit SHA.`;
+}
+
+/**
+ * The ledger URL as `init` commits it (trailing slashes trimmed, otherwise as typed, because it is also the token's audience),
+ * or why it is refused. `https://` only: unlike `WACHIMAN_LEDGER_URL` there is no localhost exception in a committed workflow.
+ * No message repeats the value, which may carry a password.
+ */
+export function normaliseLedgerUrl(url: string): { ok: true; url: string } | { ok: false; problem: string } {
+  const refuse = (why: string) => ({ ok: false as const, problem: `--ledger ${why}.` });
+  const invalid = () => refuse("is not a valid URL; give one like https://ledger.example.com");
+  if (/[\s\p{Cc}"'\\]/u.test(url)) return refuse("contains whitespace, a quote, a backslash or a control character");
+  if (!/^https:\/\/[^/]/i.test(url)) return refuse("must be a URL that starts with https://, such as https://ledger.example.com");
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return invalid();
+  }
+  if (parsed.username !== "" || parsed.password !== "") return refuse("must not carry a user name or password");
+  if (url.includes("?") || url.includes("#")) return refuse("must not have a query or a fragment");
+  if (!LEDGER_URL_CHARACTERS.test(url)) return invalid();
+  return { ok: true, url: url.replace(/\/+$/, "") };
+}
+
+/** Why the ref cannot call `wachiman-platform.yml`, which exists from v1.17.0. A commit SHA cannot be checked here. */
+export function ledgerPinProblem(tag: string): string | undefined {
+  const release = /^v(\d+)(?:\.(\d+)\.\d+(-beta\.\d+)?)?/.exec(tag);
+  if (!release) return undefined;
+  const [, major, minor, beta] = release;
+  // A beta of 1.17.0 is older than 1.17.0.
+  const firstMinor = beta === undefined ? 17 : 18;
+  if (Number(major) > 1 || (Number(major) === 1 && (minor === undefined || Number(minor) >= firstMinor))) return undefined;
+  return `--version "${tag}" is too old for --ledger: wachiman-platform.yml exists from v1.17.0. Use v1, v1.17.0 or later, or a full commit SHA.`;
+}
+
+export function ledgerFlags(flags: RawInitFlags): { error?: string; ledgerUrl?: string } {
+  if (flags.ledger === undefined) return {};
+  if (flags.mode === "local")
+    return {
+      error:
+        "--ledger configures the GitHub Actions workflow, and --mode local writes none. Use --mode github or both, or run `wachiman ledger connect <url>` to connect the CLI on this machine.",
+    };
+  const url = normaliseLedgerUrl(flags.ledger);
+  if (!url.ok) return { error: url.problem };
+  if (flags.version !== undefined) {
+    const error = tagProblem(flags.version, true) ?? ledgerPinProblem(flags.version);
+    if (error) return { error };
+  }
+  return { ledgerUrl: url.url };
 }
 
 /** The workflow path in normal form, or why it is refused: relative, `.yml` or `.yaml`, directly under `.github/workflows/`. */
@@ -179,6 +261,9 @@ export function resolveInitOptions(
   if (promptFlagsProblem.prompt && !settings)
     return fail("--prompt is recorded in .wachiman.yml next to the repository kind; also give --project-kind monorepo|single.");
 
+  const ledger = ledgerFlags(flags);
+  if (ledger.error) return fail(ledger.error);
+
   if (mode === "local") {
     // With a kind, --force means "change a different kind in the settings file", which local mode does write.
     const given = GITHUB_ONLY_FLAGS.filter(
@@ -201,10 +286,11 @@ export function resolveInitOptions(
 
   if (flags.operator === undefined)
     return fail(
-      `init --mode ${mode} needs --operator <github login> when it cannot ask: the one person whose /wachiman comments start a run.`,
+      `init --mode ${mode} needs --operator <github login> when it cannot ask: one GitHub login whose /wachiman comments start a run, or a comma-separated list of logins with no spaces.`,
     );
   const operatorError = operatorProblem(flags.operator);
   if (operatorError) return fail(operatorError);
+  const operator = normaliseOperator(flags.operator);
 
   let tag = flags.version;
   if (tag === undefined) {
@@ -217,7 +303,7 @@ export function resolveInitOptions(
       return fail(`the bundled workflow ref "${ctx.defaultWorkflowRef}" is not a release tag; pass --version <vX.Y.Z>.`);
     tag = ctx.defaultWorkflowRef;
   } else {
-    const tagError = tagProblem(tag);
+    const tagError = tagProblem(tag, ledger.ledgerUrl !== undefined);
     if (tagError) return fail(tagError);
   }
 
@@ -228,7 +314,14 @@ export function resolveInitOptions(
     ok: true,
     options: {
       mode,
-      github: { operator: flags.operator, tag, path: path.path, force: flags.force === true, dryRun: flags.dryRun === true },
+      github: {
+        operator,
+        tag,
+        path: path.path,
+        ...(ledger.ledgerUrl !== undefined ? { ledgerUrl: ledger.ledgerUrl } : {}),
+        force: flags.force === true,
+        dryRun: flags.dryRun === true,
+      },
       ...optionalFiles,
       ...(settings ? { settings } : {}),
       repoDir,

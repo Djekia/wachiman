@@ -18,7 +18,7 @@ bun src/cli.ts local [paths…] [--base <ref> | --from <commit> | --commit <comm
   [--format terminal|markdown|json] [--output <file>] [--profile default|isolated[:<name>]] [--agent-prompt]
 bun src/cli.ts setup [--profile <name>] [--repo-dir <dir>] [--yes] [--json]
 bun src/cli.ts init [--mode github|local|both] [--project-kind monorepo|single] [--operator <login>] [--version <tag>] [--path <file>] \
-  [--force] [--dry-run] [--yes] [--json] [--repo-dir <dir>]
+  [--ledger <url>] [--force] [--dry-run] [--yes] [--json] [--repo-dir <dir>]
 bun src/cli.ts doctor [--json] [--profile <name> | --all-profiles] [--repo-dir <dir>] [--redact-paths]
 bun src/cli.ts profile list|create|add|login|remove|default ...
 bun src/cli.ts project show|unbind ...
@@ -48,7 +48,7 @@ provider binary are needed for local reviews; GitHub commands also need `gh`.
 
 Argument rules, as implemented:
 
-- The command (`review`, `comment`, `threads`, `reset-confidence`, `local`, `loop`, `ask`, `pr-state`, `history`, `status`, `dashboard`, `ledger`, `sync`, `setup`, `init`, `doctor`, `profile`, `project`, `skills` or `upgrade`) must be the first argument. `--help`/`-h`,
+- The command (`review`, `comment`, `threads`, `reset-confidence`, `local`, `loop`, `ask`, `eval`, `pr-state`, `history`, `status`, `dashboard`, `ledger`, `sync`, `setup`, `init`, `doctor`, `profile`, `project`, `skills` or `upgrade`) must be the first argument. `--help`/`-h`,
   `--version`/`-v`, `help` and `--setup-profile` are recognised only as the first argument too. `--help` or `-h` after a command prints that command's help and exits 0, before any other argument is checked. It is not a request where it is text or a value: after a `--`, as the value of `--reason`, or anywhere but the first argument of `ask`, whose other words are the question.
 - `<pr>` must be digits only and greater than 0.
 - `--repo-dir` may appear anywhere after the command. It is removed from the arguments before the
@@ -89,12 +89,13 @@ equals sign: `-c <path>` did not replace the working directory's config in Bun 1
 | `usage import` | Copies every run file under `~/.wachiman/history` into the local [usage log](usage-log.md#import-what-you-already-have), once each, skipping runs the log already recorded live, and prints a count. See [`usage`](#usage). |
 | `usage repair` | Deletes the imported runs of the [usage log](usage-log.md#repair-a-log-that-already-has-duplicates) that a live row already holds, and prints how many. See [`usage`](#usage). |
 | `ask [question…]` | Answers one question about the local change (or walks through it when there is no question), on your own signed-in `claude`; no GitHub call, nothing posted. See [`ask`](#ask) below. |
+| `eval …` | Benchmarks models and rules on past repository bugs: `run`, `mine`, `compare`, `verdict`, `list` and `delete`. Reviews run in isolated zero-leak fixtures, cache complete cells in `~/.wachiman/eval.sqlite` and score Recall, Noise, Guardrail and Spread. No GitHub call; `mine`, `compare`, `verdict`, `list` and `delete` make no model call. See [`eval`](#eval) below and [the eval builder](features/eval-builder.md). |
 | `setup [--profile <name>]` | Binds this repository to an account profile; on a terminal without `--profile` it asks. See [`setup`](#setup-doctor-profile-and-project). |
 | `init` | Writes the GitHub caller workflow and the repository settings file, or hands over to `setup`. See [`init`](#init). |
 | `doctor` | Reports what a local run would use and what would fail. |
 | `profile …`, `project …` | Manage account profiles and the repository's binding. |
 | `upgrade [--check] [--repo-only] [--to <version>]` | Updates the CLI, then moves the workflow pin in this repository to the new release. See [`upgrade`](#upgrade). |
-| `skills install\|uninstall` | Copies the `wachiman-review`, `wachiman-loop` and `wachiman-audit` agent skills into place, or removes the copies it made. See [`skills`](#skills). |
+| `skills install\|uninstall` | Copies the `wachiman-review`, `wachiman-loop`, `wachiman-audit` and `wachiman-eval` agent skills into place, or removes the copies it made. See [`skills`](#skills). |
 | `lsp status\|install` | Reports where the context graph finds `typescript-language-server` and `gopls`, or installs the pinned TypeScript server under `<WACHIMAN_HOME>/tools/lsp`. See [`lsp`](#lsp). |
 | `pr-template show\|install\|status\|check\|format\|risk\|strip` | Installs the PR description template, reports its state, checks and reorders a description, and computes the risk floor. No model call. See [`pr-template`](#pr-template) and [the guide](pr-template.md). |
 | `memory check` | Checks the repository memory in `.wachiman/memory/`: malformed entries, globs that match no file, budget overruns; then suggests likely duplicates and entries to archive, and warns about a symbol an entry names that the code no longer defines. No model call. See [`memory`](#memory). |
@@ -468,6 +469,55 @@ Exit codes: 0 an answer was printed (an answer that says what it could not answe
 answer); 1 no answer (the call failed, or its output was not an answer); 2 a usage error, such as an
 unknown flag or a scope that has no kept file; 130 after Ctrl-C.
 
+### `eval`
+
+```
+wachiman eval run [--suite <file>] [--arms <file>] [--arm <spec>]… [--split dev|holdout|all] [--runs <n>]
+                  [--budget <usd>] [--dry-run] [--no-cache] [--judge <provider[:model]> | --no-judge] [--format terminal|json] [--repo-dir <dir>]
+wachiman eval mine [--since <ref>] [--limit <n>] [--max-healthy <n>] [--write] [--force] [--out <file>] [--format terminal|json] [--repo-dir <dir>]
+wachiman eval compare [--run <id> | --latest] [--suite <file>] [--format terminal|json] [--reveal-holdout] [--repo-dir <dir>]
+wachiman eval verdict <case-id> (--bug <bug-id> caught|missed | --finding <fingerprint> real-bug|noise) [--reason <text>] [--repo-dir <dir>]
+wachiman eval list [--json] [--limit <n>] [--repo-dir <dir>]
+wachiman eval delete (<run-id> | --all | --older-than <days>) [--repo-dir <dir>]
+```
+
+`eval` benchmarks models and rules on past repository bugs. It reads the suite from
+`.wachiman/eval/cases.json` (`wachiman.eval-cases/1`) and the arms from
+`.wachiman/eval/arms.json` (`wachiman.eval-arms/1`), runs each case in an isolated zero-leak
+2-commit fixture, caches complete results and judge calls in `~/.wachiman/eval.sqlite` (mode 0600),
+and scores Recall, Noise, Guardrail, Spread and Cost as described in
+[the eval builder](features/eval-builder.md). Nothing leaves the machine except the provider calls
+of each arm and the judge; review and judge spend is recorded in the [usage log](usage-log.md) with
+`command: "eval"` and excluded from ledger sync. `mine` uses only local git; `compare`, `verdict`,
+`list` and `delete` call no model.
+
+| Option | What it does |
+| --- | --- |
+| `--suite <file>` | The suite file. Default: `<repo>/.wachiman/eval/cases.json`; `compare` defaults to the suite path stored on the run |
+| `--arms <file>` | The arms file. Default: `<repo>/.wachiman/eval/arms.json` |
+| `--arm <spec>` | An inline `provider[:model][@effort]` arm or a name from `arms.json`; may repeat. The first arm is the baseline |
+| `--split dev\|holdout\|all` | Which cases to run. Default: `dev` |
+| `--runs <n>` | Runs per case and arm. Default: 1 (`--runs 3` shows spread for decisions) |
+| `--budget <usd>` | Total spend ceiling for this run, enforced before uncached cells and judge calls. Default: 10 |
+| `--dry-run` | Print the matrix with cache hits, pending cells and the budget ceiling; no provider call, no fixture, no run record |
+| `--no-cache` | Ignore complete cached cells and rerun every cell |
+| `--judge <provider[:model]>` | Judge provider and model. Default: cross-family (`antigravity`, then `claude-code`; never auto-picks `codex`) |
+| `--no-judge` | Skip automatic judging after the review matrix |
+| `--format terminal\|json` | Terminal output or the named JSON document (`wachiman.eval-run/1`, `wachiman.eval-compare/1`, mine JSON). Default: terminal |
+| `--run <id>`, `--latest` | `compare`: the run to compare; default for `compare` is the latest run for this repository |
+| `--reveal-holdout` | `compare`: show holdout per-case details and record the reveal in `eval_reveals`. Holdout totals are visible without it |
+| `--since <ref\|date>`, `--limit <n>` | `mine`: scan commits after this ref or date; the most bug cases to mine (default 20). `list`: the most runs to print (default 50) |
+| `--max-healthy <n>` | `mine`: the most size-matched healthy control commits (default: the number of bug cases) |
+| `--write`, `--force`, `--out <file>` | `mine`: write the draft suite to `.wachiman/eval/cases.json` (or `--out`); refuse to overwrite without `--force` |
+| `--json` | `list`: print the runs as a JSON array |
+| `--all`, `--older-than <days>` | `delete`: remove every run, cached cell, and human verdict (`--all`), or runs and unreferenced cached cells older than that many days |
+| `--bug <bug-id> caught\|missed`, `--finding <fingerprint> real-bug\|noise` | `verdict`: record a human override for a bug or a healthy finding, with optional `--reason <text>` |
+
+Exit codes: 0 done, including `--dry-run`, `--help` and a budget-stopped run; 1 a run, provider or
+database error; 2 usage error, invalid suite or arms file, or temporal leakage refusal; 130
+interrupted with Ctrl-C. With `--format json` the document alone is on stdout and progress and
+warnings go to stderr.
+
 ### `setup`, `doctor`, `profile` and `project`
 
 None of these starts a review or calls a model. `doctor` is the one that can make a request: on a terminal,
@@ -540,7 +590,7 @@ listed, never described as undone.
 
 ```sh
 wachiman init [--mode github|local|both] [--project-kind monorepo|single] [--prompt <file> [--prompt-runs instead|beside]] [--operator <login>] [--version <tag>] [--path <file>] \
-  [--force] [--dry-run] [--pr-template | --no-pr-template] [--no-agent-pointer] [--yes] [--json] [--repo-dir <dir>]
+  [--ledger <url>] [--force] [--dry-run] [--pr-template | --no-pr-template] [--no-agent-pointer] [--yes] [--json] [--repo-dir <dir>]
 ```
 
 First-time setup of a repository. `--mode github` writes the maintained caller workflow
@@ -553,6 +603,12 @@ account setup. Without prompts, local/both prints the command to run `setup` sep
 not log in or bind an account. Choosing local/both already requests setup, so no second general
 invitation is shown. Standalone `setup` keeps its opening invitation. Init never commits, pushes,
 opens a PR or creates a secret.
+
+`--ledger <url>` enrolls the workflow in a [spend ledger](install.md#optional-enroll-in-a-spend-ledger),
+for `github` and `both`: `wachiman init --mode github --operator <login> --ledger https://ledger.example.com`.
+The written caller uses `wachiman-platform.yml` instead of `review.yml`, adds `id-token: write` to
+`permissions:` and sets `ledger_url` under `operator`. It is never asked for. It does not connect the
+CLI on this machine; that is `wachiman ledger connect <url>`.
 
 `init` also records what kind of repository this is, in `.wachiman.yml` (not under
 `.github/workflows/`, where GitHub would parse it as a workflow). On a terminal it asks "What kind
@@ -624,8 +680,9 @@ command that binds the repository later.
 | `--prompt <file>` | The repository's own review prompt, recorded in `.wachiman.yml` as `prompt: file:`. A path relative to the repository, inside it, naming a file (no `..`, no absolute path, no directory). Needs `--project-kind` without a terminal. A missing file is a warning, not an error: commit it before a review runs, because Actions reads it from the base commit |
 | `--prompt-runs <role>` | `instead` (your prompt replaces Wachiman's built-in task) or `beside` (Wachiman's review runs too); `beside` when omitted. Needs `--prompt` |
 | `--operator <login>` | Mandatory for `github` and `both` without a terminal; a GitHub login |
-| `--version <tag>` | The ref written after `review.yml@`, to hold one version: `vX.Y.Z`, a major tag `vX`, or a 40-character commit SHA. Default: the major tag of this build (`DEFAULT_WORKFLOW_REF`, `v1` for 1.x), which follows every stable 1.x release; the CLI's own version is never used as a tag |
+| `--version <tag>` | The ref written after `review.yml@` (`wachiman-platform.yml@` with `--ledger`), to hold one version: `vX.Y.Z`, a major tag `vX`, or a 40-character commit SHA. Default: the major tag of this build (`DEFAULT_WORKFLOW_REF`, `v1` for 1.x), which follows every stable 1.x release; the CLI's own version is never used as a tag |
 | `--path <file>` | Default `.github/workflows/wachiman-review.yml`, relative to the repository top level (also when run from a subdirectory); a `.yml` or `.yaml` file directly in `.github/workflows/` |
+| `--ledger <url>` | An `https://` URL with no user name, password, query or fragment; trailing slashes are trimmed and the rest is written as typed. With it, `--version` must be `v1.17.0` or later (`v1`, a later major, a beta of one or a full commit SHA also pass), because `wachiman-platform.yml` does not exist before. Exit 2 with `--mode local` |
 | `--force` | Replaces an existing workflow after copying it to `<file>.bak-<YYYYMMDD-HHMMSS>` (an existing backup is never overwritten); without it, an existing file that differs is exit 2 (one that is identical is reported unchanged). With `--project-kind` it also lets a run without a terminal change a different `kind:` or replace an existing `prompt:` block of other values in `.wachiman.yml` (no backup; only those lines change), and it is accepted in `--mode local` for that |
 | `--dry-run` | Writes nothing. With `--mode github` or `both` it prints the rendered workflow to stdout. With `--mode local` there is no workflow: it reports on stderr that it would write `.wachiman.yml` (when `--project-kind` is given) and that `--pr-template` would install the template, and exits 0. The agent pointer is previewed on stderr in every mode. When there is nothing to write (neither flag, and the pointer is skipped, already in place or turned off with `--no-agent-pointer`) it prints `dry run: nothing would be written` and the `setup` command to run next, on stderr. It writes nothing in the repository or in the Wachiman home |
 | `--pr-template` / `--no-pr-template` | Also install the [PR description template](pr-template.md) (`wachiman pr-template install`, files only, no commit), in any mode; or do not. On a terminal, without either flag, `init` asks (default yes); a script that gives neither gets no template. A refusal (a hand-edited template, an invalid `.github/pr-template.json`) is reported and does not fail the rest of `init`. `--dry-run` installs nothing |
@@ -740,7 +797,7 @@ wachiman upgrade [--check] [--next] [--repo-only] [--to <version>] [--repo-dir <
 
 A caller that follows the major tag (`uses: niway-dev/wachiman/.github/workflows/review.yml@v1`, the default) already
 receives every stable 1.x release in CI, so `upgrade` leaves it alone and reports it as following. A caller that holds
-an exact release (`@v1.26.0`) never gets a new release without a change you review. <!-- x-release-please-version -->
+an exact release (`@v2.0.0`) never gets a new release without a change you review. <!-- x-release-please-version -->
 `upgrade` makes that change one command, in two steps.
 
 1. **The CLI.** It reads the latest version with `npm view wachiman version wachimanDataCollection wachimanRelease --json` (one request), then installs it with the package manager
@@ -860,7 +917,7 @@ wachiman skills install [--dir <path>]… [--json]
 wachiman skills uninstall [--dir <path>]…
 ```
 
-`install` copies `skills/wachiman-review`, `skills/wachiman-loop` and `skills/wachiman-audit` (copies, not symlinks) into
+`install` copies `skills/wachiman-review`, `skills/wachiman-loop`, `skills/wachiman-audit` and `skills/wachiman-eval` (copies, not symlinks) into
 `~/.agents/skills` and into the `skills` folder of every Claude Code configuration directory that
 exists: `~/.claude`, each `~/.claude-*` directory and `$CLAUDE_CONFIG_DIR`. `--dir <path>` adds a
 skills directory of your own and may repeat. It makes no model call and no request.

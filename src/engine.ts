@@ -42,6 +42,8 @@ import {
   SECOND_LOOK_SCHEMA,
   type SecondLookOutput,
 } from "./second-look";
+import { buildSecondLookDependencyCheck, detectDependencyChanges, SECOND_LOOK_STATES_CHECK } from "./second-look-deps";
+import { buildCalleeCode } from "./callee-code";
 import { rankerRunLine } from "./ranker/line";
 import { RANKER_MODEL } from "./ranker/prompt";
 import { readerForChange } from "./ranker/read";
@@ -112,8 +114,10 @@ import { batchStartFloor, estimateReview, type ReviewEstimate } from "./estimate
 import {
   UsageError,
   isAutomatic,
+  isOperator,
   operatorProblem,
   callTimeoutForProvider,
+  resolveModelDefaults,
   DEFAULT_BATCH_BUDGET_USD,
   type ContextLspSetting,
   type EngineConfig,
@@ -235,7 +239,7 @@ import { buildView, refusedView, type OwnPromptNotice, type ReviewView } from ".
 import { batchDistributed, distributedResultFields, plainText, verifierDistributed, type DistributedContext } from "./distributed";
 import { gatherVerifyEvidence, type VerifyEvidence } from "./verify-evidence";
 import { isCheckedLockfile, lockfileCheckOf } from "./lockfile-check";
-import { resolveLocalDeps } from "./deps/resolve-local";
+import { resolveLocalDeps, type LocalDeps } from "./deps/resolve-local";
 import { countable, settleModelText } from "./sibling-references";
 import { armFor, priorityOf, PRIORITY_GLOSS, PRIORITY_WORD, TRACK_RECORD, type Arm, type Priority } from "./priority";
 import {
@@ -246,9 +250,11 @@ import {
   selectCandidates,
   tierWord,
   VERIFY_SCHEMA,
+  VERIFY_MAX_TURNS,
   verifySchema,
   verificationSegment,
   sectionOf,
+  isQuietInconclusiveConsider,
   type Candidate as VerifyCandidate,
   type Snapshots,
   type VerifiedFinding,
@@ -293,6 +299,7 @@ import {
 } from "./prompt-v2";
 import { renderDataPathQuestions, renderLedgerObligations, resolveObligations, selectQuestions, type DataPathQuestion } from "./questions";
 import { buildRiskMap, wellFormed, type JudgementItem, type RiskFact, type RiskMap } from "./risk";
+import { linguistExcluded, type AttributeFile } from "./linguist";
 import { ASK_SCHEMA, buildAskPrompt, checkRefs, isAskAnswer, renderAnswer } from "./ask";
 
 export type { Profile, ResultFinding, ReviewChange, ReviewInput, ReviewResult, Stop } from "./formats";
@@ -578,7 +585,8 @@ export const DEFAULT_EXCLUDE = [
   "**/pnpm-lock.yaml",
   "**/*.lock",
   "**/dist/**",
-  "**/build/**",
+  // Repository-root build output only: nested `internal/build/`, `src/build/`, etc. are often hand-written source.
+  "build/**",
   "**/out/**",
   "**/*.min.js",
   "**/*.map",
@@ -755,9 +763,13 @@ const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&
 /** The keyword or an alias, as a word of its own: "docs/wachi" or "me@claude" is not a mention. */
 const mentionSource = (keyword: string) => `(?<![\\w./@-])(?:${[keyword, ...MENTION_ALIASES].map(escapeRegExp).join("|")})(?![\\w-])`;
 
+/** A Markdown quote line, nested or not. The line break stays, so the text around the quote does not join. */
+const QUOTE_LINE = /^[^\S\r\n]*>.*$/gm;
+
 export function parseCommand(body: string, keyword = DEFAULT_MENTION): Command | null {
+  // A quoted line is someone else's text: quoting a comment that holds a command must not start a paid review.
   // Only the rest of the first line: "/wachiman review\n\nthanks" asks for a review, not a path.
-  const match = body.match(new RegExp(`${mentionSource(keyword)}(.*)`));
+  const match = body.replace(QUOTE_LINE, "").match(new RegExp(`${mentionSource(keyword)}(.*)`));
   if (!match) return null;
   const words = match[1].trim().split(/\s+/).filter(Boolean);
   const word = words[0]?.toLowerCase();
@@ -801,14 +813,14 @@ export function resolveScope(words: string[], filenames: string[]) {
   return { paths, ignored: words.filter((w) => !paths.includes(w)) };
 }
 
-export function filterFiles(files: ReviewFile[], exclude: string[], scope: string[]) {
+export function filterFiles(files: ReviewFile[], exclude: string[], scope: string[], excludePaths?: ReadonlySet<string>) {
   const globs = exclude.map((pattern) => new Bun.Glob(pattern));
   const inScope = (name: string) => scope.length === 0 || scope.some((p) => underPath(name, p));
   const kept: ReviewFile[] = [];
   const dropped: ReviewFile[] = [];
   for (const f of files) {
     if (!inScope(f.filename)) continue;
-    (globs.some((g) => g.match(f.filename)) ? dropped : kept).push(f);
+    (globs.some((g) => g.match(f.filename)) || excludePaths?.has(f.filename) ? dropped : kept).push(f);
   }
   return { kept, dropped };
 }
@@ -1854,6 +1866,7 @@ export function buildReview(input: {
     if (section === "pre-existing" || section === "inconclusive") continue;
     // A finding the ranker set under "Probably minor" is listed only in that section (docs/features/ranker.md).
     if (f.severity === "consider" && f.ranker?.section === "minor") continue;
+    if (isQuietInconclusiveConsider(f)) continue;
     const onLine = f.anchor ? f.anchor === "diff" : commentable.get(f.path)?.has(f.line);
     if (onLine) {
       onLines.push(f);
@@ -2224,7 +2237,7 @@ export function baseSha(gh: GhFn, repo: string, pr: number) {
 function fileAtBase(gh: GhFn, repo: string, path: string, sha: string): InstructionFile | null {
   let raw: string;
   try {
-    raw = gh(["api", `repos/${repo}/contents/${path}?ref=${sha}`]);
+    raw = gh(["api", `repos/${repo}/contents/${path.split("/").map(encodeURIComponent).join("/")}?ref=${sha}`]);
   } catch (error) {
     if (error instanceof GhError && error.status === 404) return null;
     throw error;
@@ -2234,6 +2247,41 @@ function fileAtBase(gh: GhFn, repo: string, path: string, sha: string): Instruct
   // The contents API sends no content for a file over 1 MB.
   if (meta.encoding !== "base64") return { path, content: "", truncated: true };
   return instructionFileOf(path, Buffer.from(meta.content ?? "", "base64"));
+}
+
+const MAX_ATTRIBUTE_FILES = 50;
+
+/**
+ * The `.gitattributes` files of the base commit, through the same API and token as every other base
+ * read. One recursive tree read finds them; a truncated tree leaves only the root file. A file the
+ * API cannot send whole is skipped, since half an attributes file would mark the wrong files.
+ */
+export function readBaseAttributeFiles(gh: GhFn, repo: string, sha: string, log: (line: string) => void): AttributeFile[] {
+  const tree = JSON.parse(gh(["api", `repos/${repo}/git/trees/${sha}?recursive=1`])) as {
+    tree?: { path: string; type: string }[];
+    truncated?: boolean;
+  };
+  let paths: string[];
+  if (tree.truncated) {
+    log("The base commit's file tree is too large to list; only the root .gitattributes is read for linguist marks.");
+    paths = [".gitattributes"];
+  } else {
+    paths = (tree.tree ?? [])
+      .filter((e) => e.type === "blob" && (e.path === ".gitattributes" || e.path.endsWith("/.gitattributes")))
+      .map((e) => e.path);
+    if (paths.length > MAX_ATTRIBUTE_FILES) {
+      log(`The base commit has ${paths.length} .gitattributes files; only the first ${MAX_ATTRIBUTE_FILES} are read for linguist marks.`);
+      paths = paths.slice(0, MAX_ATTRIBUTE_FILES);
+    }
+  }
+  const files: AttributeFile[] = [];
+  for (const path of paths) {
+    const file = fileAtBase(gh, repo, path, sha);
+    if (!file) continue;
+    if (file.truncated) log(`${path} is too large to read through the API and is skipped for linguist marks.`);
+    else files.push({ path, content: file.content });
+  }
+  return files;
 }
 
 /** An instruction file from its bytes, cut at `MAX_INSTRUCTION_BYTES`. Shared by every connector. */
@@ -2427,7 +2475,7 @@ export function withBaseSettings(
   /** Called when the base commit has no `.wachiman.yml` (not when it is empty, broken or unreadable), so the caller need not read it again. */
   onMissing: () => void = () => {},
 ): EngineConfig {
-  if (!wantsRepoSettings(config, { ranker: true })) return config;
+  if (!wantsRepoSettings(config, { ranker: true })) return resolveModelDefaults(config);
   const sha = baseSha(gh, repo, pr);
   let settings: RepoSettings | undefined;
   try {
@@ -2435,11 +2483,11 @@ export function withBaseSettings(
   } catch (error) {
     if (!(error instanceof UsageError)) throw error;
     warn(ignoredSettingsNote(error.message, `the base commit ${sha.slice(0, 7)}`));
-    return config;
+    return resolveModelDefaults(config);
   }
   if (!settings) {
     onMissing();
-    return config;
+    return resolveModelDefaults(config);
   }
   const where = `the base commit ${sha.slice(0, 7)}`;
   const next = applyRepoSettings(config, settings, { where, warn, ranker: true });
@@ -3238,7 +3286,7 @@ export function pendingThreads(threads: RawThread[], keyword = DEFAULT_MENTION, 
     const nodes = byId.get(t.comment_id)?.comments.nodes ?? [];
     const latest = nodes.length > 1 ? nodes[nodes.length - 1] : undefined;
     if (!latest || latest.author?.login === "github-actions" || !TRUSTED.has(latest.authorAssociation)) return [];
-    const byOperator = operator !== undefined && latest.author?.login.toLowerCase() === operator.trim().toLowerCase();
+    const byOperator = isOperator(latest.author?.login, operator);
     if (memoryProposals && byOperator && parseCommand(latest.body, keyword)?.kind === "remember") return [];
     const wachiReplies = nodes.slice(1).filter(isWachiReply).length;
     return wachiReplies < MAX_WACHI_REPLIES ? [{ ...t, wachi_replies: wachiReplies }] : [];
@@ -3254,6 +3302,12 @@ export const MIN_BATCH_USD = 0.05;
  * "temporarily limiting requests" throttle exists that Claude Code retries by itself.
  */
 export const BATCH_CONCURRENCY = 4;
+
+/**
+ * Calls in a row that end in an unclassified error with no output, no tokens and no cost, after which a review starts
+ * no more. The provider is down or refuses in words no rule knows: one run made 80 such calls over 40 batches.
+ */
+export const DEAD_CALLS_LIMIT = 4;
 
 /**
  * What the pull request's automatic runs have spent, and the ceilings the engine already told
@@ -3345,6 +3399,8 @@ export interface SpendGrant {
   forced?: boolean;
   /** Where this run's calls start in `deps.costs`: the settle sends the calls from here on. */
   costsFrom: number;
+  /** When the grant was asked for: each call's `start_offset_ms` counts from here. */
+  openedAtMs: number;
   trigger: string;
   pr: number;
   /** This engine process's job key (`engineJobKey`), sent on reserve and on the record of an unreserved run. */
@@ -3574,6 +3630,7 @@ export function spendReserve(deps: Deps, repo: string, pr: number, headSha: stri
     reservationId: null,
     roomUsd: Number.POSITIVE_INFINITY,
     costsFrom: deps.costs?.length ?? 0,
+    openedAtMs: Date.now(),
     trigger: config.trigger ?? "cli",
     pr,
     jobKey: engineJobKey(),
@@ -3672,7 +3729,9 @@ export function spendSettle(deps: Deps, grant: SpendGrant, spentUsd: number, rev
   if (grant.kind === "bypassed") return `${LEDGER_BYPASSED_NOTE}\n\n${LEDGER_BYPASSED_FOOTER}`;
   if (grant.kind === "none" || !ledgerUrl) return null;
   const curl = deps.curl ?? defaultCurl;
-  const calls = (deps.costs ?? []).slice(grant.costsFrom).map(ledgerCall);
+  const calls = (deps.costs ?? [])
+    .slice(grant.costsFrom)
+    .map((call) => ledgerCall(call, call.startedAtMs === undefined ? undefined : call.startedAtMs - grant.openedAtMs));
   if (grant.kind === "unreached") {
     try {
       ledgerRecord(
@@ -4355,6 +4414,8 @@ export interface ReviewOptions {
   batchChars: number;
   /** On top of `DEFAULT_EXCLUDE`. */
   exclude: string[];
+  /** Exact paths left out as well: the files the base commit marks `linguist-generated` or `linguist-vendored`. */
+  excludePaths?: ReadonlySet<string>;
   maxTurns: number;
   callTimeoutS: number;
   model: string;
@@ -4480,6 +4541,10 @@ export interface ReviewOptions {
   enclosingCode?: boolean;
   /** `WACHIMAN_EXP_SECOND_LOOK`: targeted second look on large/high-risk PRs and whole-PR manifest on multi-batch reviews. Absent: off. */
   secondLook?: boolean;
+  /** `WACHIMAN_EXP_SECOND_LOOK_DEPS`: combined state-exits + conditional pinned dependency verification in the second look (defers `readDeps` out of pass 1). Absent: off. */
+  secondLookDeps?: boolean;
+  /** `WACHIMAN_EXP_CALLEE_BODIES`: each review call's prompt carries bodies of called/replaced functions and destructors. Absent: off. */
+  calleeBodies?: boolean;
   /**
    * `WACHIMAN_EXP_OBLIGATIONS` (experimental, operator environment): the batches and the squad gate also select the four obligation
    * questions, `secret-redaction` is asked as split obligations with boundary witnesses, the Patrol v2 ledger lists the active
@@ -4488,9 +4553,10 @@ export interface ReviewOptions {
   obligations?: boolean;
   /**
    * `WACHIMAN_READ_DEPS` (repository-settings opt-in rule), `wachiman local` only: the installed packages the diff imports are read from the
-   * checkout's `node_modules` and the Go module cache, read-only. Absent: no package is read and the prompt is unchanged.
+   * checkout's `node_modules`, Go module cache, Python `.venv`/`venv`/`VIRTUAL_ENV`, Cargo registry, and Swift `.build/checkouts`, read-only.
+   * Absent: no package is read and the prompt is unchanged.
    */
-  readDeps?: { localRepoDir: string; goModCache: string };
+  readDeps?: { localRepoDir: string; goModCache: string; cargoHome?: string; virtualEnv?: string };
   /**
    * Risk-aware adaptive escalation (`WACHIMAN_ADAPTIVE_SQUAD`, on by default; skipped when `WACHIMAN_LENSES` selects K9 units): after the
    * batches, a deterministic gate picks a tier from the change's risk to the product; a `standard` or `exhaustive` change
@@ -4541,6 +4607,8 @@ export function reviewOptionsOf(config: EngineConfig, totalBudgetUsd: number, pr
     ...(config.expCodeFirst ? { codeFirst: true } : {}),
     ...(config.expEnclosingCode ? { enclosingCode: true } : {}),
     ...(config.expSecondLook ? { secondLook: true } : {}),
+    ...(config.expSecondLookDeps ? { secondLookDeps: true } : {}),
+    ...(config.expCalleeBodies ? { calleeBodies: true } : {}),
     ...(config.expObligations ? { obligations: true } : {}),
     ...(config.dumpPrompts ? { dumpPrompts: config.dumpPrompts } : {}),
     ...(local && config.provider === "claude-code" && config.expStaticSystemPrompt ? { staticSystemPrompt: true } : {}),
@@ -4619,7 +4687,7 @@ export async function reviewChange(input: ReviewInput, options: ReviewOptions, d
     },
   };
   const { change } = input;
-  const filtered = filterFiles(input.files, [...DEFAULT_EXCLUDE, ...options.exclude], input.scope);
+  const filtered = filterFiles(input.files, [...DEFAULT_EXCLUDE, ...options.exclude], input.scope, options.excludePaths);
   const { dropped } = filtered;
   // The lockfiles the exclusion dropped, read without a model (`review.lockfile_check`; repository-settings opt-in rule).
   const lockfile = input.lockfileCheck ? lockfileCheckOf(dropped, input.headDir) : { findings: [], unchecked: [] };
@@ -4706,17 +4774,22 @@ export async function reviewChange(input: ReviewInput, options: ReviewOptions, d
     ...(options.contractHints ? { contractHints: true } : {}),
   });
   let readDeps: ReviewContext["readDeps"];
+  let resolvedLocalDeps: LocalDeps | undefined;
   if (options.readDeps) {
     const resolved = resolveLocalDeps({
       localRepoDir: options.readDeps.localRepoDir,
       headDir: input.headDir,
       files: kept.map((f) => f.filename),
       goModCache: options.readDeps.goModCache,
+      ...(options.readDeps.cargoHome ? { cargoHome: options.readDeps.cargoHome } : {}),
+      ...(options.readDeps.virtualEnv ? { virtualEnv: options.readDeps.virtualEnv } : {}),
     });
+    resolvedLocalDeps = resolved;
     core.log(
-      `read deps: ${resolved.entries.length} installed package${resolved.entries.length === 1 ? "" : "s"}${resolved.entries.length > 0 ? `: ${resolved.entries.map((e) => e.name).join(", ")}` : ""}`,
+      `read deps: ${resolved.entries.length} installed package${resolved.entries.length === 1 ? "" : "s"}${resolved.entries.length > 0 ? `: ${resolved.entries.map((e) => e.name).join(", ")}` : ""}${options.secondLookDeps ? " (deferred to second look)" : ""}`,
     );
-    if (resolved.dirs.length > 0) readDeps = { dirs: resolved.dirs, note: resolved.note };
+    // With WACHIMAN_EXP_SECOND_LOOK_DEPS=1, keep dependency source out of the first pass so it does not steal attention from repository code.
+    if (resolved.dirs.length > 0 && !options.secondLookDeps) readDeps = { dirs: resolved.dirs, note: resolved.note };
   }
   const context: ReviewContext = {
     evidenceRun,
@@ -4761,7 +4834,10 @@ export async function reviewChange(input: ReviewInput, options: ReviewOptions, d
     ...(options.oneReader && options.finder ? { finder: true as const } : {}),
     ...(codeFirst ? { codeFirst: true as const } : {}),
     ...(options.enclosingCode ? { enclosingCode: true as const } : {}),
-    ...(options.secondLook ? { secondLook: true as const, prManifestFiles: kept, ...(graphFacts ? { graphFacts } : {}) } : {}),
+    ...(options.secondLook || options.secondLookDeps
+      ? { secondLook: true as const, prManifestFiles: kept, ...(graphFacts ? { graphFacts } : {}) }
+      : {}),
+    ...(options.calleeBodies ? { calleeBodies: true as const } : {}),
     ...(options.obligations ? { obligations: true as const } : {}),
     ...(options.exec ? { exec: true as const } : {}),
     ...(input.ownPrompt ? { ownPrompt: input.ownPrompt } : {}),
@@ -4814,6 +4890,7 @@ export async function reviewChange(input: ReviewInput, options: ReviewOptions, d
   // The first unclassified error, kept for the message of the final throw.
   let otherError: string | undefined;
   const rejectedFiles: string[] = [];
+  const deadFiles: string[] = [];
   // Files of a batch that was started and then stopped on its budget, so no model refused them:
   // like the batches never started, they were not reached (docs/features/incremental-review.md).
   const budgetCut: string[] = [];
@@ -4821,6 +4898,13 @@ export async function reviewChange(input: ReviewInput, options: ReviewOptions, d
     if (!r) return;
     if (r.kind === "other") otherError ??= r.text;
     else rejection ??= { kind: r.kind, text: r.text };
+  };
+  // Calls in a row, over all batches, that failed with an unclassified error before the model did anything.
+  let deadCalls = 0;
+  const noteCall = (r: BatchResult) => {
+    const dead = r.rejection?.kind === "other" && !r.output && r.costUsd === 0 && r.usage.output === 0;
+    deadCalls = dead ? deadCalls + 1 : 0;
+    if (deadCalls === DEAD_CALLS_LIMIT) core.warn(`${deadCalls} calls in a row failed before any work; no more calls are started.`);
   };
 
   // Batches run side by side, at most `BATCH_CONCURRENCY` at a time, launched in risk order. Each
@@ -4832,6 +4916,7 @@ export async function reviewChange(input: ReviewInput, options: ReviewOptions, d
     parts: { label: string; output: ReviewOutput }[];
     notRun: string[];
     rejectedFiles: string[];
+    deadFiles: string[];
     budgetCut: string[];
     usage: TokenUsage;
     budgetError: boolean;
@@ -4866,11 +4951,12 @@ export async function reviewChange(input: ReviewInput, options: ReviewOptions, d
   const acquire = async (
     id: number,
     launching: boolean,
-  ): Promise<{ usd: number; runLimited: boolean; skipK9: boolean } | { why: "rejected" | "budget" | "failed" }> => {
+  ): Promise<{ usd: number; runLimited: boolean; skipK9: boolean } | { why: "rejected" | "dead" | "budget" | "failed" }> => {
     const fullCalls = launching ? launchCallsOf(id) : 1;
     for (;;) {
       if (fatal) return { why: "failed" };
       if (rejection) return { why: "rejected" };
+      if (deadCalls >= DEAD_CALLS_LIMIT) return { why: "dead" };
       if (!launching || inFlight < BATCH_CONCURRENCY) {
         const left = room();
         // Why: docs/costs.md, "Near a review's budget".
@@ -4896,6 +4982,7 @@ export async function reviewChange(input: ReviewInput, options: ReviewOptions, d
       parts: [],
       notRun: [],
       rejectedFiles: [],
+      deadFiles: [],
       budgetCut: [],
       usage: NO_USAGE,
       budgetError: false,
@@ -4937,6 +5024,7 @@ export async function reviewChange(input: ReviewInput, options: ReviewOptions, d
     notify();
     out.usage = addUsage(out.usage, first.usage);
     noteRejection(first.rejection);
+    noteCall(first);
     if (first.rejection) out.rejections.push(first.rejection);
     if (first.hunkLedgerBatch) out.ledger.push(first.hunkLedgerBatch);
     if (first.evidenceTrace) out.evidenceTraces.push(first.evidenceTrace);
@@ -5009,6 +5097,7 @@ export async function reviewChange(input: ReviewInput, options: ReviewOptions, d
       cost += retry.costUsd;
       split = { initialCostUsd: first.costUsd, retryCostUsd: retry.costUsd, retryTurns: retry.turns };
       noteRejection(retry.rejection);
+      noteCall(retry);
       if (retry.rejection) out.rejections.push(retry.rejection);
       if (retry.budget || retry.stopped) out.anyLimit = true;
       if (retry.hunkLedgerBatch) out.ledger.push(retry.hunkLedgerBatch);
@@ -5022,16 +5111,20 @@ export async function reviewChange(input: ReviewInput, options: ReviewOptions, d
       else if (retry.budget) out.budgetCut.push(...leftFiles.map((f) => f.filename));
       status = left.length === 0 ? "reviewed after a retry" : `${left.length} file(s) left after a retry`;
     } else if (gaps.length > 0) {
-      // The files are blamed on a refusal when this batch's own call was refused, or when another
-      // batch's refusal stopped the retry of a call that had no cause of its own (a budget or a limit).
+      // The files are blamed on a refusal or dead-call stop when this batch's own call was refused,
+      // or when another batch stopped the retry of a call that had no cause of its own (a budget or a limit).
       const refused = ownRefusal || (grant !== undefined && "why" in grant && grant.why === "rejected" && !first.budget && !first.stopped);
+      const deadStop = !refused && grant !== undefined && "why" in grant && grant.why === "dead" && !first.budget && !first.stopped;
       status = refused
         ? `${gaps.length} file(s) left: the provider rejected the call`
-        : first.stopped === "timeout"
-          ? `${gaps.length} file(s) left: the call timed out`
-          : `${gaps.length} file(s) left: budget spent`;
-      // A refused call or a spent budget is not the files' doing; a timeout may be, so it stays unexplained.
+        : deadStop
+          ? `${gaps.length} file(s) left: the provider failed ${DEAD_CALLS_LIMIT} calls in a row`
+          : first.stopped === "timeout"
+            ? `${gaps.length} file(s) left: the call timed out`
+            : `${gaps.length} file(s) left: budget spent`;
+      // A refused call, dead-call stop or spent budget is not the files' doing; a timeout may be, so it stays unexplained.
       if (refused) out.rejectedFiles.push(...firstFileGaps.map((f) => f.filename));
+      else if (deadStop) out.deadFiles.push(...firstFileGaps.map((f) => f.filename));
       else if (first.stopped !== "timeout") out.budgetCut.push(...firstFileGaps.map((f) => f.filename));
     }
     out.report = { ...out.report, status, turns, costUsd: cost, ...split };
@@ -5041,11 +5134,25 @@ export async function reviewChange(input: ReviewInput, options: ReviewOptions, d
   const running = new Set<Promise<void>>();
   for (const [i, batch] of batches.entries()) {
     const label = `Batch ${i + 1} of ${batches.length}`;
-    const skipped = (status: string, files: string[]): BatchOutcome => ({
-      report: { label, files: batch.files.length, lines: batch.lines, maxRisk: batch.maxRisk, status, turns: 0, costUsd: 0 },
+    const skipped = (why: "rejected" | "dead" | "budget", files: string[]): BatchOutcome => ({
+      report: {
+        label,
+        files: batch.files.length,
+        lines: batch.lines,
+        maxRisk: batch.maxRisk,
+        status:
+          why === "rejected"
+            ? "not run: provider rejected the call"
+            : why === "dead"
+              ? `not run: provider failed ${DEAD_CALLS_LIMIT} calls in a row`
+              : "not run: budget spent",
+        turns: 0,
+        costUsd: 0,
+      },
       parts: [],
-      notRun: status === "not run: budget spent" ? files : [],
-      rejectedFiles: status === "not run: budget spent" ? [] : files,
+      notRun: why === "budget" ? files : [],
+      rejectedFiles: why === "rejected" ? files : [],
+      deadFiles: why === "dead" ? files : [],
       budgetCut: [],
       usage: NO_USAGE,
       budgetError: false,
@@ -5062,9 +5169,10 @@ export async function reviewChange(input: ReviewInput, options: ReviewOptions, d
     const granted = await acquire(i, true);
     if ("why" in granted) {
       if (granted.why === "failed") break;
-      const files = batch.files.map((f) => f.filename);
-      outcomes[i] =
-        granted.why === "rejected" ? skipped("not run: provider rejected the call", files) : skipped("not run: budget spent", files);
+      outcomes[i] = skipped(
+        granted.why,
+        batch.files.map((f) => f.filename),
+      );
       continue;
     }
     // A batch that threw while this one waited for its slot: give the money back and start nothing.
@@ -5103,6 +5211,7 @@ export async function reviewChange(input: ReviewInput, options: ReviewOptions, d
     parts.push(...outcome.parts);
     notRun.push(...outcome.notRun);
     rejectedFiles.push(...outcome.rejectedFiles);
+    deadFiles.push(...outcome.deadFiles);
     budgetCut.push(...outcome.budgetCut);
     usage = addUsage(usage, outcome.usage);
     if (outcome.budgetError) budgetError = true;
@@ -5171,12 +5280,24 @@ export async function reviewChange(input: ReviewInput, options: ReviewOptions, d
       if (inReach.length > 0) merged.findings = dedupeFindings([...merged.findings, ...inReach]);
     }
   }
-  // Targeted second look (`WACHIMAN_EXP_SECOND_LOOK`): at most one extra call on large or high-risk code changes,
-  // before the confidence rule, deduplication and verifier. Small ordinary changes pay $0 extra.
-  if (options.secondLook && parts.length > 0 && !refused) {
+  // Targeted second look (`WACHIMAN_EXP_SECOND_LOOK` / `WACHIMAN_EXP_SECOND_LOOK_DEPS`): at most one extra call on large,
+  // high-risk, or dependency-changing PRs, before the confidence rule, deduplication and verifier. Small ordinary changes pay $0 extra.
+  if ((options.secondLook || options.secondLookDeps) && parts.length > 0 && !refused) {
     const beforeSecondLook = costs.length;
     try {
-      const sl = await secondLookStep(core, options, context, kept, graphFacts, merged, input.pathRules, batchTotal - spent);
+      const sl = await secondLookStep(
+        core,
+        options,
+        context,
+        kept,
+        input.files,
+        graphFacts,
+        merged,
+        input.pathRules,
+        batchTotal - spent,
+        options.secondLookDeps === true,
+        resolvedLocalDeps,
+      );
       if (sl) {
         spent += sl.costUsd;
         usage = addUsage(usage, sl.usage);
@@ -5259,13 +5380,15 @@ export async function reviewChange(input: ReviewInput, options: ReviewOptions, d
         durationMs: Math.max(0, Date.now() - rankerStarted),
         usage: { ...NO_USAGE, input: rankerRun.inputTokens },
         costUsd: rankerRun.usd,
-        terminalReason: rankerRun.status,
+        terminalReason: rankerRun.status === "ran" ? "success" : rankerRun.status === "failed" ? "error" : rankerRun.status,
+        startedAtMs: rankerStarted,
         auth: "api-key",
+        ...context.costTags,
       };
       costs.push(row);
       jevRows++;
       spent += rankerRun.usd;
-      core.log(costLogLine(row));
+      core.log(costLogLine(row, { trigger: options.trigger }));
       recordEnd(core, recordBegin(core, { operation: row.operation, label: row.label, model: row.model }), row);
     }
   }
@@ -5278,6 +5401,7 @@ export async function reviewChange(input: ReviewInput, options: ReviewOptions, d
   for (const [paths, reason] of [
     [budgetCut, "not reached: the call ran out of its budget"],
     [rejectedFiles, "not reached: the provider rejected the call"],
+    [deadFiles, `not reached: the provider failed ${DEAD_CALLS_LIMIT} calls in a row`],
   ] as const) {
     for (const path of paths) {
       merged.files_skipped = merged.files_skipped.filter((s) => s.path !== path);
@@ -5607,12 +5731,29 @@ async function secondLookStep(
   options: ReviewOptions,
   ctx: ReviewContext,
   kept: ReviewFile[],
+  allFiles: readonly ReviewFile[],
   graph: ContextGraph | undefined,
   patrol: ReviewOutput,
   pathRules: PathRule[] | undefined,
   room: number,
+  includeDepsMode = false,
+  resolvedDeps?: LocalDeps,
 ): Promise<{ findings: Finding[]; costUsd: number; usage: TokenUsage } | undefined> {
-  const decision = assessSecondLook({ files: kept, pathRules, graph });
+  const baseDecision = assessSecondLook({ files: kept, pathRules, graph });
+  const depChanges = includeDepsMode ? detectDependencyChanges(allFiles, pathRules, ctx.headDir, kept) : undefined;
+  const triggeredByDeps = depChanges?.hasDependencyChange === true;
+  const decision =
+    !baseDecision.run && triggeredByDeps
+      ? {
+          ...baseDecision,
+          run: true,
+          reason: `dependency change (${depChanges.packages.slice(0, 4).join(", ")})`,
+          signals: depChanges.signals,
+        }
+      : {
+          ...baseDecision,
+          signals: triggeredByDeps ? [...baseDecision.signals, ...depChanges.signals] : baseDecision.signals,
+        };
   if (!decision.run) {
     core.log(`second look: skipped (${decision.reason}), $0.00`);
     return undefined;
@@ -5627,14 +5768,24 @@ async function secondLookStep(
   try {
     writeFileSync(join(dir, "pr.json"), JSON.stringify({ title: ctx.meta.title, body: ctx.meta.body, author: ctx.meta.author }, null, 2));
     const { code } = splitSupporting(kept, pathRules);
+    const scopeFiles = code.length > 0 ? code : kept;
+    const extraChecks: string[] = [];
+    if (includeDepsMode) {
+      extraChecks.push(SECOND_LOOK_STATES_CHECK);
+      if (depChanges && depChanges.hasDependencyChange) {
+        extraChecks.push(buildSecondLookDependencyCheck(depChanges, resolvedDeps));
+      }
+    }
+    const extraDirs = includeDepsMode && triggeredByDeps && resolvedDeps ? resolvedDeps.dirs : [];
     const prompt = buildSecondLookPrompt({
       describe: ctx.describe,
       headSha: ctx.headSha,
       decision,
       existingFindings: patrol.findings,
-      codeFiles: code,
-      annotatedDiff: annotateDiff(code),
+      codeFiles: scopeFiles,
+      annotatedDiff: annotateDiff(scopeFiles),
       graph: ctx.contextGraph?.block,
+      extraChecks,
     });
     const res = await runProvider(
       core,
@@ -5645,6 +5796,7 @@ async function secondLookStep(
       dir,
       budgetUsd,
       SECOND_LOOK_SCHEMA,
+      extraDirs,
     );
     const raw = res.structuredOutput as SecondLookOutput | undefined;
     if (res.isError || !raw || !Array.isArray(raw.findings)) {
@@ -5819,7 +5971,7 @@ async function listClaims(
         deps,
         options,
         ctx.headDir,
-        { operation: "review", label: "claims", ...ctx.costTags },
+        { operation: ctx.since ? "re-review" : "review", label: "claims", ...ctx.costTags },
         prompt,
         ctx.headDir,
         budgetUsd,
@@ -5973,6 +6125,7 @@ async function verifyFindings(
             {
               ...options,
               model,
+              maxTurns: Math.min(options.maxTurns, VERIFY_MAX_TURNS),
               callTimeoutS: adapter === deps.provider ? options.callTimeoutS : (options.verify.callTimeoutS ?? options.callTimeoutS),
             },
             ctx.headDir,
@@ -6116,7 +6269,7 @@ async function matchExceptions<F extends Finding>(
           deps,
           options,
           ctx.headDir,
-          { operation: "review", label: "memory match", ...ctx.costTags },
+          { operation: ctx.since ? "re-review" : "review", label: "memory match", ...ctx.costTags },
           buildMatchPrompt({ describe: ctx.describe, request }),
           dir,
           cap,
@@ -6194,6 +6347,8 @@ export function githubReviewInput(p: {
   rewrittenAssertions?: boolean;
   /** `review.lockfile_check` is on at the base commit. */
   lockfileCheck?: boolean;
+  /** `review.linguist_exclude` is on at the base commit. */
+  linguistExclude?: boolean;
   /** `review.adr_dir` at the base commit; omitted for the default. */
   adrDirs?: string[];
   /** The repository's own prompt, read at the base commit. Omitted when none is set or the base's copy cannot be used. */
@@ -6234,6 +6389,7 @@ export function githubReviewInput(p: {
     ...(p.siblingConventions ? { siblingConventions: true as const } : {}),
     ...(p.rewrittenAssertions ? { rewrittenAssertions: true as const } : {}),
     ...(p.lockfileCheck ? { lockfileCheck: true as const } : {}),
+    ...(p.linguistExclude ? { linguistExclude: true as const } : {}),
     ...(p.adrDirs ? { adrDirs: p.adrDirs } : {}),
     ...(p.ownPrompt ? { ownPrompt: p.ownPrompt } : {}),
   };
@@ -6600,7 +6756,6 @@ export async function review(
     const unreadNames = new Set(resumed);
     files = [...files.filter((f) => !unreadNames.has(f.filename)), ...carried];
   }
-  const { kept, dropped } = filterFiles(files, [...DEFAULT_EXCLUDE, ...config.exclude], paths);
   const headDir = deps.repoDir ?? process.cwd();
   // The base commit and its `.wachiman.yml` policy, read once and only when something needs them.
   let basePolicy: { base: string; policy: ReviewPolicy } | undefined;
@@ -6611,6 +6766,31 @@ export async function review(
     }
     return basePolicy;
   };
+  /** Of `candidates`, the files the base commit marks; never fails the run, so an unreadable base leaves every file in. */
+  const linguistMarked = (candidates: ReviewFile[]): Set<string> => {
+    let base: string;
+    try {
+      const at = policyAtBase();
+      // `review.linguist_exclude` is off unless the base's `.wachiman.yml` turns it on (repository-settings opt-in rule).
+      if (!at.policy.linguistExclude) return new Set<string>();
+      base = at.base;
+    } catch (error) {
+      deps.log(
+        `linguist-generated and linguist-vendored are not applied: the base commit could not be read (${error instanceof Error ? error.message : String(error)}).`,
+      );
+      return new Set<string>();
+    }
+    return linguistExcluded(
+      candidates.map((f) => f.filename),
+      { repoDir: headDir, baseSha: base, readBaseAttributes: () => readBaseAttributeFiles(gh, repo, base, deps.log), log: deps.log },
+    );
+  };
+  const filtered = filterFiles(files, [...DEFAULT_EXCLUDE, ...config.exclude], paths);
+  // With `review.linguist_exclude` on, files the base commit's `.gitattributes` marks `linguist-generated`
+  // or `linguist-vendored` leave the review like the default excludes; the head's `.gitattributes` is never read.
+  const marked = filtered.kept.length > 0 ? linguistMarked(filtered.kept) : new Set<string>();
+  const kept = filtered.kept.filter((f) => !marked.has(f.filename));
+  const dropped = [...filtered.dropped, ...filtered.kept.filter((f) => marked.has(f.filename))];
   // A push with nothing to send a model that still changed a lockfile (`review.lockfile_check`; repository-settings opt-in rule):
   // the check needs no model, so its findings are posted as a review, at no cost. False when the
   // setting is off, no lockfile of a checked kind changed, or the check found nothing.
@@ -6647,7 +6827,8 @@ export async function review(
       threads: [],
       lockfileCheck: true,
     });
-    const result = await reviewChange(input, reviewOptionsOf(config, 0), deps);
+    // The marked files stay out here too, or `reviewChange` would list them as not reviewed.
+    const result = await reviewChange(input, { ...reviewOptionsOf(config, 0), ...(marked.size > 0 ? { excludePaths: marked } : {}) }, deps);
     if (result.findings.length === 0) return false;
     // Not flagged automatic: the run cost nothing, and a $0.00 automatic run would be counted by the ceiling.
     const built = githubReview(result, {
@@ -6719,6 +6900,7 @@ export async function review(
       siblingConventions,
       rewrittenAssertions,
       lockfileCheck,
+      linguistExclude,
       adrDirs,
       ownPrompt: ownPromptSetting,
     },
@@ -6827,6 +7009,7 @@ export async function review(
     siblingConventions,
     rewrittenAssertions,
     lockfileCheck,
+    linguistExclude,
     adrDirs,
     ...(ownPrompt ? { ownPrompt } : {}),
   });
@@ -6861,6 +7044,7 @@ export async function review(
   }
   const options: ReviewOptions = {
     ...reviewOptionsOf(config, totalBudget),
+    ...(marked.size > 0 ? { excludePaths: marked } : {}),
     ...(memory ? { memory } : {}),
     // The check of `holds while` reads the whole pull request, not the delta this run reviews.
     changedPaths: touchedPathsOf(prFiles),
@@ -7180,7 +7364,7 @@ export async function threadReplies(deps: Deps, repo: string, pr: number, author
   // placeholder operator) starts no paid step. The workflow's `if:` checks the same login.
   const problem = operatorProblem(config.operator);
   if (problem) throw new Error(problem);
-  if (author && author.toLowerCase() !== config.operator.toLowerCase()) {
+  if (author && !isOperator(author, config.operator)) {
     deps.warn(`Reply by ${author}, not the operator ${config.operator}; nothing to do.`);
     return;
   }
@@ -7275,7 +7459,7 @@ export async function threadReplies(deps: Deps, repo: string, pr: number, author
       }
       const fields = proposed as NonNullable<typeof reply.memory>;
       const latest = pending.find((t) => t.comment_id === reply.comment_id)?.replies.at(-1);
-      if (latest?.author.toLowerCase() !== config.operator.trim().toLowerCase()) {
+      if (!isOperator(latest?.author, config.operator)) {
         deps.warn(`Memory proposal for thread ${reply.comment_id} dropped: the latest reply there is not the operator's.`);
         dropped.set(reply.comment_id, "the latest reply in this thread is not the operator's");
         continue;
@@ -7424,6 +7608,8 @@ export interface ReviewContext {
   prManifestFiles?: readonly ReviewFile[];
   /** Parsed context graph facts, set only when `secondLook` is on to list changed symbols in multi-batch manifests. */
   graphFacts?: ContextGraph;
+  /** `WACHIMAN_EXP_CALLEE_BODIES`: the review call gets bodies of called/replaced functions and destructors. Absent: it does not. */
+  calleeBodies?: true;
   /** `WACHIMAN_EXP_OBLIGATIONS`: the obligation questions, split obligations, and the extra ledger rules. Absent: none of them. */
   obligations?: true;
   /** `local --exec`: the `repro` unit's call gets the bounded shell; no other call does. */
@@ -7860,6 +8046,8 @@ export function buildBatchPrompt(
   enclosing = "",
   /** The whole-PR symbol manifest for multi-batch reviews (`WACHIMAN_EXP_SECOND_LOOK`), right before the diff, or empty. */
   prManifest = "",
+  /** The "Called and replaced functions" section (`WACHIMAN_EXP_CALLEE_BODIES`), right before the diff, or empty: nothing is added. */
+  calleeCode = "",
 ) {
   if (ctx.expPrompt === "v2") {
     // Why: docs/features/patrol.md. Also works with an own prompt that runs instead: the ledger is engine tooling, not patrol's task.
@@ -7879,6 +8067,7 @@ export function buildBatchPrompt(
       ...(graph ? [CONTEXT_GRAPH_PARAGRAPH_V2, graph.trimEnd()] : []),
       body,
       ...(enclosing ? [enclosing] : []),
+      ...(calleeCode ? [calleeCode] : []),
       ...(prManifest ? [prManifest] : []),
       `${UNTRUSTED_DIFF_NOTICE_V2}\n\n<diff>\n${defuseDiffTags(annotateDiff(promptDiffFiles(ctx, files)))}\n</diff>`,
     ].join("\n\n");
@@ -7949,7 +8138,7 @@ finding that already has an open thread.
   }
 ${promptSections}`;
   const rules = `${withAdrDirs(RULES, ctx.adrDirs)}${instructions}`;
-  const diff = `${enclosing ? `${enclosing}\n\n` : ""}${prManifest ? `${prManifest}\n\n` : ""}<diff>
+  const diff = `${enclosing ? `${enclosing}\n\n` : ""}${calleeCode ? `${calleeCode}\n\n` : ""}${prManifest ? `${prManifest}\n\n` : ""}<diff>
 ${annotateDiff(files)}
 </diff>`;
   if (graph) return [framing, everyFile, rules, CONTEXT_GRAPH_PARAGRAPH, graph.trimEnd(), `${meta}\n${partBody}`, diff].join("\n\n");
@@ -8207,6 +8396,22 @@ async function enclosingCodeOf(deps: CoreDeps, ctx: ReviewContext, files: Review
   }
 }
 
+/** What `WACHIMAN_EXP_CALLEE_BODIES` adds to one batch's review prompt. It is a help: a failure leaves the prompt as it was. */
+async function calleeCodeOf(deps: CoreDeps, ctx: ReviewContext, files: ReviewFile[], label: string): Promise<string> {
+  try {
+    const score = (f: ReviewFile) => riskScore(f.filename, ctx.pathRules, f.previous_filename ?? undefined);
+    const code = files.filter((f) => fileKind(f.filename) === "code").sort((a, b) => score(b) - score(a));
+    const built = await buildCalleeCode(ctx.headDir, code, { searcher: ctx.evidenceRun?.searcher });
+    deps.log(
+      `callee code: ${label}: ${built.resolved}/${built.targets} target(s), ${built.files} file(s), ${built.lines} line(s), ${Buffer.byteLength(built.section)} bytes, ${built.cut.length} cut`,
+    );
+    return built.section;
+  } catch (error) {
+    deps.warn(`callee code skipped: ${error instanceof Error ? error.message : String(error)}`);
+    return "";
+  }
+}
+
 /** One provider call over one batch, with the batch's diff inside the prompt. */
 async function reviewBatch(
   core: CoreDeps,
@@ -8287,6 +8492,7 @@ async function reviewBatch(
     const splitMode = ctx.staticSystemPrompt === true;
     // For the review call only: the K9 and own-prompt calls keep what they had.
     const enclosing = ctx.enclosingCode ? await enclosingCodeOf(deps, ctx, files, label) : "";
+    const calleeCode = ctx.calleeBodies ? await calleeCodeOf(deps, ctx, files, label) : "";
     const prManifest =
       ctx.secondLook && part.total > 1 && ctx.prManifestFiles
         ? buildPrManifest(ctx.prManifestFiles, files, ctx.graphFacts, ctx.pathRules)
@@ -8300,6 +8506,7 @@ async function reviewBatch(
           taskSuffix:
             buildBatchTaskSuffix(ctx, files, threads.length > 0, part, dir, evidence, questions, manifestHints) +
             (enclosing ? `\n\n${enclosing}` : "") +
+            (calleeCode ? `\n\n${calleeCode}` : "") +
             (prManifest ? `\n\n${prManifest}` : "") +
             siblings.section +
             readNote +
@@ -8318,6 +8525,7 @@ async function reviewBatch(
           manifestHints,
           enclosing,
           prManifest,
+          calleeCode,
         ) +
         siblings.section +
         readNote +
@@ -8855,6 +9063,7 @@ export async function runProvider(
       costUsd: budgetUsd,
       costKnown: false,
       terminalReason: `no result: ${String(error).slice(0, 120)}`,
+      startedAtMs: started,
     };
     deps.costs?.push(dead);
     recordEnd(deps, callId, { ...dead, terminalReason: "no result" }, "failed");
@@ -8917,6 +9126,7 @@ export async function runProvider(
     costUsd: result.costUsd,
     ...(result.costKnown === false ? { costKnown: false } : {}),
     terminalReason: result.terminalReason,
+    startedAtMs: started,
   };
   deps.costs?.push(cost);
   recordEnd(deps, callId, cost);
@@ -9193,8 +9403,7 @@ export async function comment(deps: Deps, repo: string, pr: number, request: str
   const parsed = parseCommand(request, deps.config.mention);
   // Without an author, the caller is the operator (manual CLI use, as before), unless collaborators
   // may ask: then nobody is trusted without a login. A dry run posts nothing, so it keeps the manual path.
-  const operatorAsked =
-    author === undefined ? askers === "operator" || deps.config.dryRun : author.toLowerCase() === operator.toLowerCase();
+  const operatorAsked = author === undefined ? askers === "operator" || deps.config.dryRun : isOperator(author, operator);
   // `/wachiman remember <id>` is the memory write job's (layer 5). No shipped route sends it here: `routeMode` keeps it
   // in the thread run, which skips it, and the `comment` job only gets top-level comments. This guards a direct call:
   // the operator's own reply in a thread, with `memory_proposals` on, is left to the job and costs no model call.

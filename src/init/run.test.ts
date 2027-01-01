@@ -21,6 +21,8 @@ import { fakeUi } from "../../test/support/fake-ui";
 import { snapshotTree } from "../../test/support/tree-snapshot";
 import { UsageError } from "../config";
 import { parseInitFlags } from "./args";
+import { promptForInit } from "./prompt";
+import type { Prompter } from "../wizard/prompt";
 import { parseRepoSettings } from "../repo-settings";
 import { readKind, settingsContent, withKind, withPrompt } from "./settings";
 import { callerHeader, renderCallerWorkflow } from "./render";
@@ -137,6 +139,12 @@ describe("init --mode github without --dry-run", () => {
     expect(said).toContain("never this key");
     expect(w.out).toEqual([]);
     expect(readdirSync(join(w.repo, ".github", "workflows"))).toEqual(["wachiman-review.yml"]);
+  });
+
+  test("writes comma-separated operators compactly, deduplicated without case", async () => {
+    const w = world();
+    expect(await init(w, ["--mode", "github", "--operator", "alice, Bob, ALICE"])).toBe(0);
+    expect(readFileSync(w.target, "utf8")).toContain('      operator: "alice,Bob"\n');
   });
 
   test("--version and --path are honoured", async () => {
@@ -829,8 +837,8 @@ describe("the repository settings file .wachiman.yml", () => {
         '# kind: the shape of the repository, "monorepo" or "single". Metadata only for now.',
         "kind: monorepo",
         "",
-        "# Optional. Wachiman's defaults are what its benchmarks measure; change them knowing that.",
-        "# model: claude-sonnet-5-5",
+        "# Optional. Wachiman picks its own defaults; change them knowing that.",
+        "# model: claude-opus-5-6",
         "# effort: high",
         "",
         "# Optional. Path rules: files a rule matches are read first, the review quotes your reason, and for",
@@ -1418,5 +1426,69 @@ describe("withPrompt", () => {
   });
   test("an empty prompt: key gets the block under it", () => {
     expect(withPrompt("prompt:\nmodel: m\n", p)).toBe("prompt:\n  file: p.md\n  runs: instead\nmodel: m\n");
+  });
+});
+
+describe("init --ledger", () => {
+  const ledger = "https://ledger.example.com";
+  const withLedger = (tag = "v1.27.0") =>
+    renderCallerWorkflow(template, { operator: "me", tag, ledgerUrl: ledger, header: callerHeader({ version: "1.9.0", now: NOW }) });
+  const argv = ["--mode", "github", "--operator", "me", "--version", "v1.27.0", "--ledger", `${ledger}/`];
+
+  test("writes the ledger caller", async () => {
+    const w = world();
+    expect(await init(w, argv)).toBe(0);
+    expect(readFileSync(w.target, "utf8")).toBe(withLedger());
+  });
+
+  test("--dry-run prints it and writes nothing", async () => {
+    const w = world();
+    const before = snapshotTree(w.repo);
+    expect(await init(w, [...argv, "--dry-run"])).toBe(0);
+    expect(w.out.join("")).toBe(withLedger());
+    expect(snapshotTree(w.repo)).toEqual(before);
+  });
+
+  test("--json carries it in the workflow content of a dry run", async () => {
+    const w = world();
+    expect(await init(w, [...argv, "--dry-run", "--json"])).toBe(0);
+    expect(JSON.parse(w.out.join("")).files[0].content).toBe(withLedger());
+  });
+
+  test("--mode local is refused before anything is written", async () => {
+    const w = world();
+    const before = snapshotTree(w.repo);
+    expect(await exit2(init(w, ["--mode", "local", "--ledger", ledger]))).toContain("wachiman ledger connect <url>");
+    expect(snapshotTree(w.repo)).toEqual(before);
+  });
+
+  test("the release tag question holds an answer to the ledger's rules", async () => {
+    let validate: ((v: string) => string | undefined) | undefined;
+    const prompter = {
+      step: () => {},
+      say: () => {},
+      text: async (_question: string, _initial: unknown, check: (v: string) => string | undefined) => {
+        validate = check;
+        return "v1.27.0";
+      },
+    } as unknown as Prompter;
+    await promptForInit(
+      { mode: "github", operator: "me", projectKind: "single", prompt: "p.md", promptRuns: "beside", prTemplate: false, ledger },
+      {},
+      prompter,
+    );
+    expect(validate?.("v1.16.0")).toContain("wachiman-platform.yml");
+    expect(validate?.("v2.0.0-beta.5")).toBeUndefined();
+    expect(validate?.("nope")).toContain("not a release tag");
+  });
+
+  test.each([
+    [["--mode", "local", "--ledger", ledger], "wachiman ledger connect <url>"],
+    [["--ledger", "http://ledger.example.com"], "--ledger"],
+    [["--ledger", ledger, "--version", "v1.16.0"], "wachiman-platform.yml"],
+  ] as [string[], string][])("on a terminal a bad combination stops before any question %#", async (bad, message) => {
+    const w = world();
+    const io = scripted([]);
+    expect(await exit2(init(w, bad, { interactive: true, promptIO: io }))).toContain(message);
   });
 });

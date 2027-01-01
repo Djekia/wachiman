@@ -3,9 +3,11 @@ import { applyRepoSettings, parseRepoSettings } from "./repo-settings";
 import {
   callTimeoutForProvider,
   isAutomatic,
+  isOperator,
   loadConfig,
   operatorProblem,
   parseK9Providers,
+  parseOperators,
   removedSettingNotices,
   UsageError,
 } from "./config";
@@ -32,7 +34,7 @@ describe("loadConfig", () => {
       batchChars: 140000,
       dryRun: false,
       fullReview: false,
-      model: "claude-sonnet-5-5",
+      model: "claude-opus-5-6",
       modelSource: "default",
       provider: "claude-code",
       effort: "high",
@@ -76,6 +78,8 @@ describe("loadConfig", () => {
       expCodeFirst: false,
       expEnclosingCode: false,
       expSecondLook: false,
+      expSecondLookDeps: false,
+      expCalleeBodies: false,
       expSquadWithLenses: false,
       expObligations: false,
       adaptiveSquad: true,
@@ -211,6 +215,42 @@ describe("loadConfig", () => {
     for (const off of ["", "0", "false", " 0 "]) expect(load({ WACHIMAN_EXP_SECOND_LOOK: off }).config.expSecondLook).toBe(false);
     for (const on of ["1", "true", " 1 "]) expect(load({ WACHIMAN_EXP_SECOND_LOOK: on }).config.expSecondLook).toBe(true);
     for (const bad of ["yes", "on", "2", "TRUE"]) expect(load({ WACHIMAN_EXP_SECOND_LOOK: bad }).config.expSecondLook).toBe(false);
+  });
+
+  test("a .wachiman.yml cannot turn second look deps on, and does not turn the operator's choice off", () => {
+    const yml = parseRepoSettings("model: claude-sonnet-5-5\nexp_second_look_deps: true\nexpSecondLookDeps: true\n");
+    const off = applyRepoSettings(loadConfig({}), yml, { where: "base", warn: () => {} });
+    expect(off.expSecondLookDeps).toBe(false);
+    const on = applyRepoSettings(loadConfig({ WACHIMAN_EXP_SECOND_LOOK_DEPS: "1" }), parseRepoSettings("model: claude-sonnet-5-5\n"), {
+      where: "base",
+      warn: () => {},
+    });
+    expect(on.expSecondLookDeps).toBe(true);
+  });
+
+  test("second look deps is off unless the operator opts in", () => {
+    expect(load({}).config.expSecondLookDeps).toBe(false);
+    for (const off of ["", "0", "false", " 0 "]) expect(load({ WACHIMAN_EXP_SECOND_LOOK_DEPS: off }).config.expSecondLookDeps).toBe(false);
+    for (const on of ["1", "true", " 1 "]) expect(load({ WACHIMAN_EXP_SECOND_LOOK_DEPS: on }).config.expSecondLookDeps).toBe(true);
+    for (const bad of ["yes", "on", "2", "TRUE"]) expect(load({ WACHIMAN_EXP_SECOND_LOOK_DEPS: bad }).config.expSecondLookDeps).toBe(false);
+  });
+
+  test("a .wachiman.yml cannot turn callee bodies on, and does not turn the operator's choice off", () => {
+    const yml = parseRepoSettings("model: claude-sonnet-5-5\nexp_callee_bodies: true\nexpCalleeBodies: true\n");
+    const off = applyRepoSettings(loadConfig({}), yml, { where: "base", warn: () => {} });
+    expect(off.expCalleeBodies).toBe(false);
+    const on = applyRepoSettings(loadConfig({ WACHIMAN_EXP_CALLEE_BODIES: "1" }), parseRepoSettings("model: claude-sonnet-5-5\n"), {
+      where: "base",
+      warn: () => {},
+    });
+    expect(on.expCalleeBodies).toBe(true);
+  });
+
+  test("callee bodies are off unless the operator opts in", () => {
+    expect(load({}).config.expCalleeBodies).toBe(false);
+    for (const off of ["", "0", "false", " 0 "]) expect(load({ WACHIMAN_EXP_CALLEE_BODIES: off }).config.expCalleeBodies).toBe(false);
+    for (const on of ["1", "true", " 1 "]) expect(load({ WACHIMAN_EXP_CALLEE_BODIES: on }).config.expCalleeBodies).toBe(true);
+    for (const bad of ["yes", "on", "2", "TRUE"]) expect(load({ WACHIMAN_EXP_CALLEE_BODIES: bad }).config.expCalleeBodies).toBe(false);
   });
 
   test("a .wachiman.yml cannot turn verify evidence on, and does not turn the operator's choice off", () => {
@@ -721,14 +761,65 @@ describe("loadConfig", () => {
   });
 });
 
+describe("parseOperators and isOperator", () => {
+  test("parseOperators splits, trims, deduplicates without case and keeps the first spelling", () => {
+    expect(parseOperators(undefined)).toEqual([]);
+    expect(parseOperators("")).toEqual([]);
+    expect(parseOperators("alice")).toEqual(["alice"]);
+    expect(parseOperators("alice,bob")).toEqual(["alice", "bob"]);
+    expect(parseOperators(" alice , Bob , ALICE ")).toEqual(["alice", "Bob"]);
+    expect(parseOperators("alice_emu,Bob-2")).toEqual(["alice_emu", "Bob-2"]);
+    expect(parseOperators("alice,")).toEqual([]);
+    expect(parseOperators(",alice")).toEqual([]);
+    expect(parseOperators("alice,,bob")).toEqual([]);
+    expect(parseOperators("alice, bob!")).toEqual([]);
+    // Placeholder filtering lives in operatorProblem, not parseOperators, so real logins like `edith` work in local seed.
+    expect(parseOperators("edith")).toEqual(["edith"]);
+    expect(isOperator("edith", "edith")).toBe(true);
+  });
+
+  test("isOperator is an exact case-insensitive membership check, never a substring", () => {
+    expect(isOperator("alice", "alice,bob")).toBe(true);
+    expect(isOperator("bob", "alice,bob")).toBe(true);
+    expect(isOperator("BOB", "alice,Bob")).toBe(true);
+    expect(isOperator("bobby", "alice,bob")).toBe(false);
+    expect(isOperator("bob", "bobby")).toBe(false);
+    expect(isOperator("alice_acme", "bob,Alice_Acme")).toBe(true);
+    expect(isOperator("", "alice,bob")).toBe(false);
+    expect(isOperator(undefined, "alice,bob")).toBe(false);
+    expect(isOperator("bob", undefined)).toBe(false);
+  });
+});
+
 describe("operatorProblem", () => {
   test("flags empty and placeholder logins, accepts a real one", () => {
     expect(operatorProblem(undefined)).toContain("empty");
     expect(operatorProblem("")).toContain("empty");
+    expect(operatorProblem("   ")).toContain("empty");
     expect(operatorProblem("EDIT-THIS-github-login")).toContain("placeholder");
     expect(operatorProblem("your-github-login")).toContain("placeholder");
     expect(operatorProblem("editor-bot")).toContain("placeholder"); // anything starting with "edit"
     expect(operatorProblem("csdev19")).toBeUndefined();
+  });
+
+  test("accepts comma-separated logins, including Enterprise Managed User logins", () => {
+    expect(operatorProblem("alice,bob")).toBeUndefined();
+    expect(operatorProblem("alice_acme,Bob-2")).toBeUndefined();
+  });
+
+  test.each([
+    ["a,", "empty entry"],
+    [",a", "empty entry"],
+    ["a,,b", "empty entry"],
+    ["a, b", "spaces"],
+    ["alice bob", "spaces"],
+    [" alice", "spaces"],
+    ["alice\nbob", "spaces"],
+    ["alice,your-github-login", "placeholder"],
+    ["alice,EDIT-THIS", "placeholder"],
+    ["alice,b.o", "not a GitHub login"],
+  ])("rejects %j (%s)", (operator, expected) => {
+    expect(operatorProblem(operator)).toContain(expected);
   });
 });
 
@@ -944,11 +1035,18 @@ describe("effort: auto", () => {
     expect(warnings).toEqual([]);
   });
 
-  test("the Antigravity, OpenCode and Codex providers default to auto in a local run, and Claude Code keeps high", () => {
+  test("the OpenCode and Codex providers default to auto in a local run, and Claude Code and Antigravity keep high", () => {
     expect(local({ WACHIMAN_PROVIDER: "antigravity" }).config).toMatchObject({
-      effortAuto: true,
+      effort: "high",
+      effortSource: "default",
       model: "gemini-4-neon",
       verifierModel: "gemini-4-neon",
+    });
+    expect(local({ WACHIMAN_PROVIDER: "antigravity" }).config.effortAuto).toBeUndefined();
+    expect(local({ WACHIMAN_PROVIDER: "antigravity", WACHIMAN_EFFORT: "auto" }).config).toMatchObject({
+      effort: "medium",
+      effortSource: "env",
+      effortAuto: true,
     });
     expect(local({}).config).toMatchObject({ effort: "high", effortSource: "default" });
     expect(local({}).config.effortAuto).toBeUndefined();
@@ -960,7 +1058,7 @@ describe("effort: auto", () => {
     });
   });
 
-  test("a concrete WACHIMAN_EFFORT turns the Antigravity default off", () => {
+  test("a concrete WACHIMAN_EFFORT overrides the Antigravity default", () => {
     const { config } = local({ WACHIMAN_PROVIDER: "antigravity", WACHIMAN_EFFORT: "xhigh" });
     expect(config).toMatchObject({ effort: "xhigh", effortSource: "env" });
     expect(config.effortAuto).toBeUndefined();

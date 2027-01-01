@@ -110,6 +110,12 @@ export interface ReviewInput {
    */
   lockfileCheck?: true;
   /**
+   * `review.linguist_exclude` is on in `.wachiman.yml` at `change.base.sha`, never the head (repository-settings opt-in rule):
+   * the files that commit's `.gitattributes` marks `linguist-generated` or `linguist-vendored` are left
+   * out of the review, like the built-in excludes. Set by the connector; absent when off.
+   */
+  linguistExclude?: true;
+  /**
    * `review.adr_dir` in `.wachiman.yml` at `change.base.sha`, never the head: the repository-relative directories
    * that hold the repository's decision records, which the prompts name and the engine's "edits a decision record"
    * notice watches. Set by the connector; absent for the default, `docs/adr`.

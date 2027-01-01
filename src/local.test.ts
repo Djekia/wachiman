@@ -482,6 +482,12 @@ describe("readInputFile", () => {
     expect(() => readInputFile(file({ ...fixture(), lockfileCheck: false }))).toThrow("lockfileCheck must be true when present");
     expect(() => readInputFile(file({ ...fixture(), lockfileCheck: "yes" }))).toThrow(UsageError);
   });
+
+  test("linguistExclude is optional and must be true when present", () => {
+    expect(readInputFile(file(fixture())).linguistExclude).toBeUndefined();
+    expect(readInputFile(file({ ...fixture(), linguistExclude: true })).linguistExclude).toBe(true);
+    expect(() => readInputFile(file({ ...fixture(), linguistExclude: false }))).toThrow("linguistExclude must be true when present");
+  });
 });
 
 describe("wachiman local with WACHIMAN_LEDGER_URL set (the laptop read side's setting)", () => {
@@ -921,7 +927,8 @@ echo '{"type":"turn.completed","usage":{"input_tokens":1000,"cached_input_tokens
       expect(calls.length).toBeGreaterThan(1);
       for (const call of calls) {
         expect(call).toContain("analytics.enabled=false");
-        expect(call).toContain("--ephemeral");
+        expect(call).toContain('history.persistence="none"');
+        expect(call.includes("--ephemeral")).toBe(!call.includes("--output-schema"));
       }
       const env = readCodex("env") ?? "";
       expect(env).not.toContain("OPENAI_API_KEY");
@@ -1109,8 +1116,18 @@ JSON
       expect(JSON.parse(out.stdout).findings.length).toBeGreaterThan(0);
     }, 60_000);
 
-    test("the effort is picked from the size of the change and logged, and the model slug carries it", () => {
+    test("defaults to high effort and carries the slug without auto-sizing", () => {
       const { out, read } = run();
+      expect(out.code).toBe(0);
+      expect(out.stderr).not.toContain("(auto:");
+      for (const call of (read("calls") ?? "").split("\n").filter(Boolean)) {
+        expect(call).toContain("--model gemini-4-neon-high");
+        expect(call).toContain("--effort high");
+      }
+    }, 60_000);
+
+    test("WACHIMAN_EFFORT=auto picks the effort from the size of the change and logs it", () => {
+      const { out, read } = run({ WACHIMAN_EFFORT: "auto" });
       expect(out.code).toBe(0);
       expect(out.stderr).toContain("effort: low (auto: small PR, 4 production lines)");
       for (const call of (read("calls") ?? "").split("\n").filter(Boolean)) {
@@ -1119,7 +1136,7 @@ JSON
       }
     }, 60_000);
 
-    test("a concrete WACHIMAN_EFFORT turns the automatic effort off", () => {
+    test("a concrete WACHIMAN_EFFORT overrides the default effort", () => {
       const { out, read } = run({ WACHIMAN_EFFORT: "xhigh" });
       expect(out.code).toBe(0);
       expect(out.stderr).not.toContain("effort: xhigh (auto");
@@ -1386,5 +1403,64 @@ describe("wachiman local holds while", () => {
     const r = local("ok", ["--format", "json", "--result-version", "2"], {}, repo);
     expect(r.code).toBe(0);
     expect(JSON.parse(r.stdout).summary).toContain(`\`${id}\` may be out of date`);
+  }, 30_000);
+});
+
+describe("linguist marks in a local range", () => {
+  /** A range whose base marks `gen/**` generated and `vendor/**` vendored; `settings` is the base's `.wachiman.yml`. */
+  function markedRange(settings: string | null) {
+    const dir = emptyRepo();
+    commit(
+      dir,
+      {
+        ".gitattributes": "gen/** linguist-generated\nvendor/** linguist-vendored\n",
+        ...(settings !== null ? { ".wachiman.yml": settings } : {}),
+        "gen/a.js": "1\n",
+        "vendor/b.js": "1\n",
+        "src/n.ts": "1\n",
+        "src/m.ts": "1\n",
+      },
+      "base",
+    );
+    git(dir, "switch", "-q", "-c", "feat/x");
+    const head = commit(
+      dir,
+      {
+        ".gitattributes": "gen/** linguist-generated\nvendor/** linguist-vendored\nsrc/n.ts linguist-generated\n",
+        "gen/a.js": "2\n",
+        "vendor/b.js": "2\n",
+        "src/n.ts": "2\n",
+        "src/m.ts": "2\n",
+      },
+      "head",
+    );
+    const repo: BranchRepo = {
+      dir,
+      mergeBase: git(dir, "rev-parse", "main").trim(),
+      mainTip: git(dir, "rev-parse", "main").trim(),
+      head,
+      subjects: ["head"],
+    };
+    return local("ok", ["--base", "main"], {}, repo);
+  }
+
+  test("AC16: with review.linguist_exclude on, files the base marks generated or vendored are not reviewed; a mark the head adds is ignored", () => {
+    const r = markedRange("review:\n  linguist_exclude: true\n");
+    expect(r.code).toBe(0);
+    // .gitattributes, src/m.ts and src/n.ts stay; gen/a.js and vendor/b.js leave.
+    expect(r.stderr.split("\n")).toContain("files: 3 (2 excluded)");
+    const prompt = r.read("prompt") ?? "";
+    expect(prompt).toContain("src/n.ts");
+    expect(prompt).toContain("src/m.ts");
+    expect(prompt).not.toContain("gen/a.js");
+    expect(prompt).not.toContain("vendor/b.js");
+  }, 30_000);
+
+  test("off by default: with no setting the marks are not read and every file is reviewed", () => {
+    const r = markedRange(null);
+    expect(r.code).toBe(0);
+    expect(r.stderr.split("\n")).toContain("files: 5 (0 excluded)");
+    expect(r.stderr).not.toContain("linguist");
+    expect(r.read("prompt") ?? "").toContain("gen/a.js");
   }, 30_000);
 });

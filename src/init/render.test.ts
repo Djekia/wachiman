@@ -24,7 +24,7 @@ describe("renderCallerWorkflow on the real template", () => {
     expect(body.length).toBe(before.length);
     const changed = before.flatMap((line, i) => (line === body[i] ? [] : [{ before: line, after: body[i] }]));
     expect(changed).toHaveLength(2);
-    expect(changed[0].before).toBe("    uses: niway-dev/wachiman/.github/workflows/review.yml@v1");
+    expect(changed[0].before).toBe("    uses: niway-dev/wachiman/.github/workflows/review.yml@v2");
     expect(changed[0].after).toBe("    uses: niway-dev/wachiman/.github/workflows/review.yml@v2.0.1");
     expect(changed[1].before).toBe("      operator: EDIT-THIS-github-login");
     expect(changed[1].after).toBe('      operator: "octocat"');
@@ -32,12 +32,12 @@ describe("renderCallerWorkflow on the real template", () => {
 
   test("without a header the output is the template with the two lines replaced", () => {
     const out = renderCallerWorkflow(template, { operator: "me", tag: "v1.5.0" });
-    const pinned = template.replace("review.yml@v1", "review.yml@v1.5.0");
+    const pinned = template.replace("review.yml@v2", "review.yml@v1.5.0");
     expect(out).toBe(pinned.replace("EDIT-THIS-github-login", '"me"'));
   });
 
   test("the template follows the floating major tag by default and says how to hold one version", () => {
-    expect(template).toContain("review.yml@v1\n");
+    expect(template).toContain("review.yml@v2\n");
     expect(template).not.toContain("x-release-please");
     expect(template).not.toMatch(/Do not use the floating/);
     expect(template).toMatch(/exact tag/);
@@ -85,7 +85,7 @@ describe("renderCallerWorkflow throws when a template lacks an anchor", () => {
   });
 
   test("no review.yml pin", () => {
-    const broken = template.replace("review.yml@v1\n", "review.yml\n");
+    const broken = template.replace("review.yml@v2\n", "review.yml\n");
     expect(() => renderCallerWorkflow(broken, { operator: "me", tag: "v1.5.0" })).toThrow(/review\.yml@/);
   });
 
@@ -99,5 +99,45 @@ describe("renderCallerWorkflow throws when a template lacks an anchor", () => {
     for (const login of ["null", "true", "no", "123", "1e5", "0x1F"]) {
       expect(renderCallerWorkflow(template, { operator: login, tag: "v1.5.0" })).toContain(`      operator: "${login}"\n`);
     }
+  });
+});
+
+describe("renderCallerWorkflow with a spend ledger", () => {
+  const ledgerUrl = "https://ledger.example.com";
+  const render = (text: string) => renderCallerWorkflow(text, { operator: "octocat", tag: "v2", ledgerUrl });
+
+  test("calls wachiman-platform.yml, grants id-token and passes ledger_url, and changes nothing else", () => {
+    const expected = template
+      .replace("/review.yml@v2", "/wachiman-platform.yml@v2")
+      .replace("actions: read }", "actions: read, id-token: write }")
+      .replace("      operator: EDIT-THIS-github-login", `      operator: "octocat"\n      ledger_url: "${ledgerUrl}"`);
+    expect(render(template)).toBe(expected);
+    expect(expected).toContain("    uses: niway-dev/wachiman/.github/workflows/wachiman-platform.yml@v2\n");
+    expect(expected).toContain("\npermissions: { contents: read, pull-requests: write, issues: read, actions: read, id-token: write }\n");
+  });
+
+  test("the pin follows the tag", () => {
+    const out = renderCallerWorkflow(template, { operator: "me", tag: "v1.27.0", ledgerUrl });
+    expect(out).toContain("wachiman-platform.yml@v1.27.0\n");
+  });
+
+  test("a CRLF template keeps CRLF on the added line", () => {
+    const out = render(template.replaceAll("\n", "\r\n"));
+    expect(out).toContain(`      operator: "octocat"\r\n      ledger_url: "${ledgerUrl}"\r\n`);
+    expect(out).toContain("actions: read, id-token: write }\r\n");
+  });
+
+  const permissions = "permissions: { contents: read, pull-requests: write, issues: read, actions: read }";
+  test.each([
+    ["a missing permissions line", template.replace(permissions, "permissions: { contents: read }"), /permissions/],
+    ["a repeated permissions line", `${template}\n${permissions}\n`, /permissions/],
+    [
+      "an operator line with something after it",
+      template.replace("operator: EDIT-THIS-github-login", "operator: EDIT-THIS-github-login # you"),
+      /operator/,
+    ],
+    ["a missing pin", template.replace("/review.yml@v2", "/other.yml@v2"), /review\.yml/],
+  ] as [string, string, RegExp][])("throws on %s", (_name, text, message) => {
+    expect(() => render(text)).toThrow(message);
   });
 });
